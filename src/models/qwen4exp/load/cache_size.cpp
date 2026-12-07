@@ -1,4 +1,5 @@
 #include "basalt/models/qwen4exp/shared_names.hpp"
+#include "basalt/models/qwen4exp/kernels/loop_adapter.hpp"
 #include "context.hpp"
 
 namespace basalt::models::qwen4exp::generate {
@@ -95,7 +96,9 @@ int cache_size(Context& context) {
             constexpr int64_t kLazyKernelsMib = 96;
             constexpr int64_t kSlotWindowsMib = 24;   // one session's solo windows, or the batch windows
             if (o.serve || ml == nullptr || std::strcmp(ml, "EAGER") != 0) late_room += kLazyKernelsMib << 20;
-            if (o.serve && o.batch >= 2 && slot0_is_solo) late_room += ((int64_t) o.batch * kSlotWindowsMib) << 20;
+            // a batch window's graphs (one per row count) are captured by their first window, with room made from the cache
+            // then (QfnEngine::graph_room): a start holds none back, whatever the slots
+            if (o.serve && slot0_is_solo && (o.batch >= 2 || basalt::kernels::loop_adapter().loaded())) late_room += kSlotWindowsMib << 20;
         }
         const int64_t reserve_b = std::max<int64_t>((int64_t) o.vram_reserve_mib << 20,
                                                     late_room + ((int64_t) vram_floor_mib() << 20));
@@ -109,7 +112,7 @@ int cache_size(Context& context) {
         if (o.serve && o.prompt_cache > 0 && !multi_gpu) {
             basalt::core::ConversationStateSizes zc;
             std::string ce;
-            if (basalt::core::conversation_state_sizes(g, zc, ce)) late_b += (int64_t) zc.gdn;
+            if (basalt::core::conversation_session_sizes(g, ss, zc, ce)) late_b += (int64_t) zc.gdn;
         }
         const int64_t base_b = reserve_b + ((int64_t) prefill_mib << 20) + mtp_bind + late_b;
         // the RAM copy of the experts the cache does not hold is page-locked and mapped, which takes device memory per
