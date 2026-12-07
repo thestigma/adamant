@@ -1,6 +1,7 @@
 // The whole start of a Flash-Next engine, in order: its stack frames hold the resources while the server runs.
 #include "basalt/core/shipped_profiles.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
+#include "basalt/models/qwen4exp/kernels/loop_adapter.hpp"
 #include "basalt/platform/file.hpp"
 #include "context.hpp"
 #include "../../../program/generate/run.hpp"
@@ -57,6 +58,15 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
             return fatal_start_error(o.model + ": " + merr);
         }
         basalt::core::hc8_set_table(std::move(table));
+        if (!o.loop_adapter.empty()) {
+            std::vector<uint8_t> vtext;
+            basalt::core::Json vocab;
+            std::string verr;
+            if (basalt::core::read_range(model_file.range("tokenizer/vocab.json"), vtext, verr) &&
+                basalt::core::parse_json((const char*) vtext.data(), vtext.size(), vocab, verr)) {
+                if (const basalt::core::Json* tv = vocab.get("</think>")) o.loop_think_end_id = (int32_t) tv->u64();
+            }
+        }
     }
     const basalt::core::PackFiles pack_files = basalt::core::PackFiles::from(srcs);
     const basalt::core::ExpertFiles expert_files = basalt::core::ExpertFiles::from(srcs);
@@ -84,8 +94,10 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
     const bool peer_streamed_share = chosen_cards.size() >= 2 && basalt::program::cards_alike(chosen_cards[0], chosen_cards[1]);
     // the prompt-time layer split over the expert tier cards (PromptStage), and the most stages it may use, the main
     // card's included: every card on two cards or on three or more alike ones, none on three or more unlike cards
-    // until measured on such a set.  With --batch a read splits only while no slot decodes.
-    bool split_want = o.serve && o.peer_device >= 1;
+    // until measured on such a set.  With --batch a read splits only while no slot decodes.  Disabled with
+    // --loop-adapter so the recurrent core stays on one card (Adamant has no --gpu-mode: the mainline
+    // gpu-mode split refusal is a no-op here; this gate is its analogue).
+    bool split_want = o.serve && o.peer_device >= 1 && o.loop_adapter.empty();
     bool split_alike = true;
     for (size_t i = 1; i < chosen_cards.size(); ++i)
         split_alike = split_alike && basalt::program::cards_alike(chosen_cards[0], chosen_cards[i]);
@@ -103,6 +115,16 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
     set_stream_all_min();
     if (o.serve && o.conversation_cache_disk_mib > 0 && o.conversation_cache_dir.empty()) {
         basalt::log::error("basalt", "--conversation-cache-disk-mib needs --conversation-cache-dir");
+        return 2;
+    }
+    // Adamant has no mainline turns-mode fallback: a looped run serves every slot as a solo session, and the
+    // recurrent core stays on one card (--loop-adapter + --batch/--layer-split would collapse per-pass state rows).
+    if (!o.loop_adapter.empty() && o.batch > 0) {
+        basalt::log::error("basalt generate", "--loop-adapter does not support --batch slots yet (run without --batch)");
+        return 2;
+    }
+    if (!o.loop_adapter.empty() && !o.layer_split.empty()) {
+        basalt::log::error("basalt generate", "--loop-adapter does not support --layer-split yet (the recurrent core stays on one card)");
         return 2;
     }
     if (o.serve && o.conversation_cache_mib > 0 && (o.prompt_cache == 0 || o.conversation_cache_slots == 0))
