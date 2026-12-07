@@ -199,6 +199,9 @@ bool Verifier::WindowRecorder::pre(size_t sidx) {
     stamp(l, 16);
     const bool has_gate_l = loop_on && loop_adapter().has_lora(pass, l, LoopTarget::kMoeGate);
     const bool has_sh_l = loop_on && loop_adapter().has_sh_lora(pass, l);
+    // the fused read's multi-row router has no place for the MoE-gate LoRA delta: layers that carry one
+    // route through the separate path instead (PR #1219's gate, restated for the fused-router structure)
+    const bool fuse_router = router_multi && !has_gate_l;
     bool routed = false;   // the fused read ran the router too
     const bool sh_fork = !v_.prof_on_ && v_.sh_cs_ != nullptr && v_.ev_fork_ != nullptr &&
                          v_.ev_join_ != nullptr;
@@ -208,7 +211,7 @@ bool Verifier::WindowRecorder::pre(size_t sidx) {
     ring_fork = pk_ring;
     // the read writes the q8_1 rows, post's gate/up launch plans CUDA0's share
     glue_on = false;
-    if (pk_ring && v_.dm_->ptab0 != nullptr && dec_hc && router_multi && hc_fused_q8_rows_ok()) {
+    if (pk_ring && v_.dm_->ptab0 != nullptr && dec_hc && fuse_router && hc_fused_q8_rows_ok()) {
         const auto& f = basalt::kernels::cpu::expert_layout().fmt[(size_t) l];
         glue_on = v_.dm_->vram < 0 && dec_moe_glue_ok(native_expert_layout(f.gu_type, f.d_type, f.n_embd, f.n_ff, 0.0f, f.up_type));
         if (!glue_on) note_fallback("glue off for the layer's experts", f.gu_type, f.d_type);
@@ -221,7 +224,7 @@ bool Verifier::WindowRecorder::pre(size_t sidx) {
         PdlScope ps(pdl);   // after the out projection's kernel
         if (dec_hc) {
             HcFusedArgs h = hc_args(1, true, v_.inj_, v_.inj2_);
-            if (router_multi) {
+            if (fuse_router) {
                 h.w_router = (const uint16_t*) w_router->data;
                 h.logits = v_.logits_; h.ids = v_.ids_; h.weights = v_.w_;
                 if (glue_on) {   // the ring's block starts with the read and follows its counts

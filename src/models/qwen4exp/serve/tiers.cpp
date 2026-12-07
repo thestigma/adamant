@@ -1,5 +1,6 @@
 // src/models/qwen4exp/serve/tiers.cpp - tiers operations for the persistent engine.
 #include "basalt/models/qwen4exp/shared_names.hpp"
+#include "basalt/models/qwen4exp/kernels/loop_adapter.hpp"
 #include "qfn_state.hpp"
 
 namespace basalt::models::qwen4exp::serve {
@@ -458,7 +459,12 @@ bool QfnRuntime::xq_advance(bool wait) {
         }
         if (p2p) cudaEventRecord(p2p_ev, adapt_stream);
         const uint32_t* pw = nullptr;   // this round's landed words and number
-        xq_words = xq_pin != nullptr && ver.landed_ok();
+        // The landed words are written per layer (a round's copies, in layer order), but a looped window's
+        // gate/up waits read them per schedule step (landed + sidx): with the loop loaded the steps at or
+        // past n_layers would wait on words no copy ever writes.  Off, a swap's experts are used only from
+        // the window after the round lands them (the synchronous branch below, as before the words existed).
+        const bool landed_words = !basalt::kernels::loop_adapter().loaded();
+        xq_words = landed_words && xq_pin != nullptr && ver.landed_ok();
         if (xq_words) {
             ++xq_no;
             uint32_t* w = xq_pin + (size_t) (xq_no % kXqPinRounds) * (size_t) (g.n_layers + 1);
