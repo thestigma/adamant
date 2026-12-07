@@ -35,7 +35,7 @@ function(basalt_gpu_test)
   _basalt_labelled_test(gpu ${ARGN})
 endfunction()
 
-# the CUDA language gives the .cu compile rules but not the imported targets, so `CUDA::cudart` is brought in
+# The CUDA language gives the .cu compile rules but not the imported targets, so `CUDA::cudart` is brought in
 # explicitly for the host-side programs that call the runtime themselves
 find_package(CUDAToolkit REQUIRED)
 # Each entry must be one of the supported architectures; the kernels use their instructions and nothing else is tested.
@@ -183,6 +183,12 @@ add_library(model_qwen4exp STATIC src/models/qwen4exp/adapter.cpp src/models/qwe
 target_include_directories(model_qwen4exp PRIVATE ${_gpu_include_directories})
 target_include_directories(model_qwen4exp PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/program/tokenizer)
 target_link_libraries(model_qwen4exp PUBLIC model tokenizer serve_shared model_qwen4exp_engine engine_session grammar tokenizer model_qwen4exp_prefill spec models ${_gpu_runtime_target})
+if(BUILD_TESTING)
+  # opt-in recurrent loop adapter schedule and unloaded contract (host only)
+  add_executable(qwen4exp_loop_adapter_test tests/models/qwen4exp/loop_adapter_test.cpp)
+  target_link_libraries(qwen4exp_loop_adapter_test PRIVATE model_qwen4exp_kernels warnings ${_gpu_runtime_target})
+  basalt_cpu_test(NAME qwen4exp_loop_adapter_test COMMAND qwen4exp_loop_adapter_test)
+endif()
 
 add_library(models STATIC src/models/builtin.cpp)
 target_link_libraries(models PUBLIC model_qwen4exp)
