@@ -261,7 +261,7 @@ bool Verifier::WindowRecorder::pre(size_t sidx) {
             if (has_gate_l)
                 loop_lora_add(v_.mixed_, (int) N, v_.logits_, (int) NE, pass, l, LoopTarget::kMoeGate, n, cs);
             native_router_top10_multi(v_.logits_, v_.ids_, v_.w_, n, cs);
-        } catch (const std::exception& e) { err = "verify router: " + e.what(); return false; }
+        } catch (const std::exception& e) { err = std::string("verify router: ") + e.what(); return false; }
     } else
     for (int t = 0; t < T; ++t) {
         MoEBuffers mb = ss.moe;
