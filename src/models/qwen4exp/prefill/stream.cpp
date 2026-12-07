@@ -18,10 +18,11 @@ using namespace detail;
 
 bool Prefill::Run::Chunk::start_stream() {
     if (stream_all) {
-        seq_start.assign((size_t) g.n_layers + 1, 0);
+        seq_start.assign(loop_plan.size() + 1, 0);
         std::vector<Stager::Job> js;
-        for (int64_t l = LB; l < LE; ++l) {
-            seq_start[(size_t) l] = seq.size();
+        for (size_t sidx = 0; sidx < loop_plan.size(); ++sidx) {
+            const int64_t l = loop_plan[sidx].layer;
+            seq_start[sidx] = seq.size();
             for (int32_t e = 0; e < m.g->n_expert; ++e) {
                 if (m.host_res && m.cache && m.host_res[(size_t) l * m.g->n_expert + e] >= 0) continue;
                 if (ppc && ppc->peer && ppc->peer->has(l, e)) continue;   // multi-GPU: computed on (or read from) the peer
@@ -46,9 +47,7 @@ bool Prefill::Run::Chunk::start_stream() {
                 seq.push_back({(int32_t) l, e, b, job, nullptr});
             }
         }
-        for (int64_t l = LE; l <= g.n_layers; ++l) {
-            seq_start[(size_t) l] = seq.size();
-        }
+        seq_start[loop_plan.size()] = seq.size();
         m.stager->start(std::move(js));
     }
     chunk_stager_done.st = stream_all ? m.stager.get() : nullptr;
