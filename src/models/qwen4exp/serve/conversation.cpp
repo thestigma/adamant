@@ -3,6 +3,7 @@
 #include "basalt/protocol.hpp"
 #include "qfn_state.hpp"
 #include "basalt/models/qwen4exp/decode/kv_arena.hpp"
+#include "basalt/models/qwen4exp/kernels/loop_adapter.hpp"
 
 namespace basalt::models::qwen4exp::serve {
 
@@ -43,6 +44,14 @@ uint64_t conversation_identity(const Options& o, const basalt::core::ModelGeomet
     std::string text = std::string("basalt conversation state kv ") + o.kv + " rope " +
                        o.rope_scaling + num + " mtp " + o.mtp + " vision_in_engine " + (o.vision_in_engine ? "1" : "0");
     for (const auto& [path, scale] : o.cvec_files) text += " cvec " + path + " " + std::to_string(scale);
+    if (const auto& la = basalt::kernels::loop_adapter(); la.loaded()) {   // a looped run stores different state rows
+        const uint64_t fh = basalt::core::conversation_store_hash_file(la.ckpt_path, 1);
+        char loop[160];
+        std::snprintf(loop, sizeof loop, " loop %016llx passes %d core %d %d coda %d cd %.9g",
+                      (unsigned long long) fh, la.num_passes, la.core_start, la.core_end,
+                      la.coda_lora_layers, (double) la.cd_omega);
+        text += loop;
+    }
     uint64_t h = conversation_store_hash(text.data(), text.size(), 1);
     const int64_t geo[] = {g.n_embd, g.n_layers, g.qsa_interval, g.ssm_state_size, g.ssm_v_heads, g.n_head_kv,
                            g.head_dim, g.idx_key_dim, g.n_expert, g.n_ff};
