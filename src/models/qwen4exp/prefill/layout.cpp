@@ -20,7 +20,6 @@
 #include "basalt/models/qwen4exp/prefill/moe_fused.hpp"
 #include "basalt/models/qwen4exp/prefill/moe_fused_iq.hpp"
 #include "basalt/prefill/moe_mmq.hpp"
-#include "basalt/prefill/moe_fp4.hpp"
 #include "basalt/core/peer_experts.hpp"
 #include "basalt/models/qwen4exp/prefill/kernels.hpp"
 #include "basalt/log.hpp"
@@ -188,128 +187,25 @@ bool fused_layout(size_t T, bool src) {
 // The MoE buffers MMQ and the fused path share: GU and H in floats, Xq and Hq in bytes.  Without `fused` (the
 // default): MMQ's, for T tokens.
 struct MoeBufs { size_t gu, h, xq, hq; };
-// An NVFP4 pack's prompt experts run on the FP4 tensor cores: the activation planes, token scales and tile tables sit
-// in Xq (the layer's token planes) and Hq (H planes).
-bool fp4_pack() {
-    static const bool any = [] {
-        const auto& lay = basalt::kernels::cpu::expert_layout();
-        if (!lay.native) return false;
-        for (const auto& f : lay.fmt)
-            if (f.gu_type == GGML_TYPE_NVFP4 && f.d_type == GGML_TYPE_NVFP4 && f.tail != 0) return true;
-        return false;
-    }();
-    return any;
-}
-size_t fp4_x_bytes(size_t tokens, int64_t /*ne*/) {
-    return al256(fp4::token_bytes((int64_t) tokens, N)) + al256(tokens * sizeof(float));
-}
-size_t fp4_h_bytes(size_t rows) {
-    return al256(fp4::a4_bytes((int64_t) rows, FF, MMQ_GROUP)) + al256(fp4::scale_count((int64_t) rows, MMQ_GROUP) * 4) +
-           al256((size_t) 2 * (MMQ_GROUP + 1) * 4);
-}
-// Every layer's experts are NVFP4 on the FP4 path, so a chunk of FP4_MIN_TOKENS or more never runs MMQ.
-bool fp4_every_layer() {
-    static const bool all = [] {
-        const auto& lay = basalt::kernels::cpu::expert_layout();
-        const MmqPlan& mp = mmq_plan();
-        if (!lay.native || lay.fmt.empty() || !mp.any || mp.layer.size() < lay.fmt.size()) return false;
-        for (size_t l = 0; l < lay.fmt.size(); ++l)
-            if (!mp.layer[l] || lay.fmt[l].gu_type != GGML_TYPE_NVFP4 || lay.fmt[l].d_type != GGML_TYPE_NVFP4 ||
-                lay.fmt[l].tail == 0)
-                return false;
-        return true;
-    }();
-    return all;
-}
-// GPU-grouped host-sync-free flat NVFP4 layout: holds BF16 H and FP4 H planes for all T * K rows (eliminating per-layer
-// cudaStreamSynchronize and CPU scatter while still shrinking total MoE scratch by removing unused GU & tiled Xq).
-bool fp4_fused_layout(size_t T, bool src) {
-    return src && fused::built() && !fused_ring() && fp4_every_layer() && ring_slots(T) > STAGE &&
-           (int64_t) T >= std::max<int64_t>(stream_all_min(), FP4_MIN_TOKENS);
-}
-// Rows of GU and H a group's products hold at once.  The FP4 path indexes them by the group's own rows and splits a
-// group above this cap (an expert has at most T rows); a chunk below FP4_MIN_TOKENS runs MMQ, which indexes them by
-// the layer's absolute row, so the cap also covers that chunk's rows.
-size_t group_rows_cap(size_t T) {
-    if (!(fp4_every_layer() && (int64_t) T >= FP4_MIN_TOKENS)) return T * K;
-    return std::min(T * K, std::max(T, (size_t) (FP4_MIN_TOKENS - 1) * K));
-}
-// The floats of Dm, the down products' rows.  The flat FP4 path's TMA down writes BF16 slot rows (T * K of N) and the
-// slots' assignment table after them (expert_fp4.cpp); a chunk below the streamed walk's size runs MMQ's FP32 rows.
-size_t dm_floats(size_t T, bool fp4_fused) {
-    if (!fp4_fused || !fp4::tma_fits((int) N, (int) FF)) return T * K * N;
-    const size_t ts = (size_t) std::min<int64_t>((int64_t) T, std::max<int64_t>(stream_all_min(), FP4_MIN_TOKENS) - 1);
-    const size_t bf16_rows = al256(T * K * N * sizeof(uint16_t)) + al256(T * K * sizeof(int32_t));
-    return std::max<size_t>(ts * K * N, (bf16_rows + 3) / 4);
-}
-MoeBufs moe_bufs(size_t T, int64_t n_expert, bool fused, bool fp4_fused) {
-    if (fp4_fused) {
-        // MMQ runs only on chunks below FP4_MIN_TOKENS (fp4_fused_layout guarantees fp4_every_layer());
-        // chunks in [FP4_MIN_TOKENS, stream_all_min()) run Group::compute_fp4 using fp4_x_bytes/fp4_h_bytes/gr.
-        const size_t qt = (size_t) std::min<int64_t>((int64_t) T, FP4_MIN_TOKENS - 1);
-        const size_t gr = group_rows_cap(T);
-        const size_t grp_b = al256(fused::group_bytes((int64_t) (T * K), (int) n_expert)) +
-                             al256(3 * (size_t) (n_expert + 1) * sizeof(int32_t));
-        const size_t gu_f = std::max<size_t>(qt * K * 2 * FF, (grp_b + 3) / 4);
-        const size_t h_f = std::max({qt * K * FF, gr * FF, (T * K * FF * sizeof(uint16_t) + 3) / 4});
-        const size_t xq = std::max<size_t>(mmq::q8_bytes((int64_t) (qt * K), N), fp4_x_bytes(T, n_expert));
-        const size_t hq_fused = al256(fp4::a4_bytes((int64_t) (T * K), FF, (int) n_expert)) +
-                                al256(fp4::scale_count((int64_t) (T * K), (int) n_expert) * sizeof(float));
-        const size_t hq = std::max({mmq::q8_bytes((int64_t) (qt * K), FF), fp4_h_bytes(gr), hq_fused});
-        return {gu_f, h_f, xq, hq};
-    }
-    if (!fused) {
-        // MMQ's int8 planes are only needed for rows a chunk below FP4_MIN_TOKENS runs; the FP4 planes cover the rest
-        const size_t qt = fp4_every_layer() && (int64_t) T >= FP4_MIN_TOKENS ? (size_t) (FP4_MIN_TOKENS - 1) : T;
-        const size_t gr = group_rows_cap(T);
-        size_t xq = mmq::q8_bytes((int64_t) (qt * K), N), hq = mmq::q8_bytes((int64_t) (qt * K), FF);
-        if (fp4_pack()) { xq = std::max(xq, fp4_x_bytes(T, n_expert)); hq = std::max(hq, fp4_h_bytes(gr)); }
-        return {gr * 2 * FF, gr * FF, xq, hq};
-    }
+MoeBufs moe_bufs(size_t T, int64_t n_expert, bool fused) {
+    if (!fused) return {T * K * 1280, T * K * 640, mmq::q8_bytes((int64_t) (T * K), N),
+                        mmq::q8_bytes((int64_t) (T * K), 640)};
     const size_t ts = (size_t) std::min<int64_t>((int64_t) T, stream_all_min() - 1);   // MMQ's last small chunk
     return {std::max(ts * K * 2 * FF, (fused::group_bytes((int64_t) (T * K), (int) n_expert) + 3) / 4),
             std::max(ts * K * FF, (fused::act_bytes((int64_t) (T * K), FF) + 3) / 4),
             std::max(mmq::q8_bytes((int64_t) (ts * K), N), fused::act_bytes((int64_t) T, N)),
             mmq::q8_bytes((int64_t) (ts * K), FF)};
 }
-Fp4Ptrs fp4_ptrs(void* xq, void* hq, int64_t T, int64_t /*n_expert*/) {
-    Fp4Ptrs p;
-    uint8_t* x = (uint8_t*) xq;
-    p.a4x = x;
-    p.gsx = (float*) (x + al256(fp4::token_bytes(T, N)));
-    uint8_t* h = (uint8_t*) hq;
-    p.a4h = h;
-    const size_t hrows = group_rows_cap((size_t) T);
-    p.gsh = (float*) (h + al256(fp4::a4_bytes((int64_t) hrows, FF, MMQ_GROUP)));
-    p.toh = (int32_t*) ((uint8_t*) p.gsh + al256(fp4::scale_count((int64_t) hrows, MMQ_GROUP) * 4));
-    p.rel = p.toh + (MMQ_GROUP + 1);
-    return p;
-}
-Fp4FusedPtrs fp4_fused_ptrs(void* xq, void* hq, void* gu, int64_t T, int64_t n_expert) {
-    Fp4FusedPtrs p;
-    uint8_t* x = (uint8_t*) xq;
-    p.a4x = x;
-    p.gsx = (float*) (x + al256(fp4::token_bytes(T, N)));
-    uint8_t* h = (uint8_t*) hq;
-    p.a4h = h;
-    p.gsh = (float*) (h + al256(fp4::a4_bytes(T * K, FF, (int) n_expert)));
-    p.grp = gu;
-    uint8_t* g = (uint8_t*) gu + al256(fused::group_bytes(T * K, (int) n_expert));
-    p.tile_off = (int32_t*) g;
-    p.blk_off = p.tile_off + (n_expert + 1);
-    p.blk_gate = p.blk_off + (n_expert + 1);
-    return p;
-}
-uint64_t moe_set_bytes(size_t T, int64_t n_expert, bool fused, bool fp4_fused) {
+uint64_t moe_set_bytes(size_t T, int64_t n_expert, bool fused) {
     const MmqPlan& mp = mmq_plan();
-    const MoeBufs mb = moe_bufs(T, n_expert, fused, fp4_fused);
+    const MoeBufs mb = moe_bufs(T, n_expert, fused);
     Alloc a; a.count_only = true; bool ok = true;
     a.take<float>(T * n_expert, ok); a.take<float>(T * K, ok); a.take<int32_t>(T * K, ok); a.take<int32_t>(T * K, ok);
     a.take<int32_t>(T * K, ok);
     if (mp.fallback) a.take<uint16_t>(T * K * N, ok);
     a.take<float>(mb.gu, ok);
     if (mp.fallback) a.take<uint16_t>(T * K * FF, ok);
-    a.take<float>(dm_floats(T, fp4_fused), ok); a.take<uint16_t>(T * SFF, ok);
+    a.take<float>(T * K * N, ok); a.take<uint16_t>(T * SFF, ok);
     a.take<uint16_t>(T * SFF, ok); a.take<uint16_t>(T * N, ok); a.take<float>(T, ok);
     if (mp.any) {
         a.take<uint8_t>(mb.xq, ok);
@@ -351,11 +247,10 @@ bool Prefill::carve(size_t T, void* alloc) {
     {
         // one region for the attention half's and the MoE half's scratch (see gdn_set_bytes)
         const bool fz = fused_layout(T, m.src != nullptr);
-        const bool fp4_fz = fp4_fused_layout(T, m.src != nullptr);
-        const MoeBufs mb = moe_bufs(T, m.g->n_expert, fz, fp4_fz);
+        const MoeBufs mb = moe_bufs(T, m.g->n_expert, fz);
         // the indexer's scores take as many queries a call as the region holds anyway (at least 256, at most 4096):
         // fuller grids for the scorer and the top-k, no extra memory; the ids do not depend on the batch
-        const uint64_t moe_bytes = moe_set_bytes(T, m.g->n_expert, fz, fp4_fz);
+        const uint64_t moe_bytes = moe_set_bytes(T, m.g->n_expert, fz);
         const uint64_t others = std::max({gdn_set_bytes(T, m.g->native_dense), moe_bytes, hc_set_bytes(T, m.g->hc_bf16, moe_bytes)});
         m.sel_batch = 256;
         while (m.sel_batch * 2 <= std::min<int64_t>(4096, ((int64_t) T + 255) / 256 * 256) &&
@@ -415,7 +310,7 @@ bool Prefill::carve(size_t T, void* alloc) {
         m.Xs = mp.fallback ? c.take<uint16_t>(T * K * N, ok) : nullptr;
         m.GU = c.take<float>(mb.gu, ok);
         m.Hh = mp.fallback ? c.take<uint16_t>(T * K * FF, ok) : nullptr;
-        m.Dm = c.take<float>(dm_floats(T, fp4_fz), ok);
+        m.Dm = c.take<float>(T * K * N, ok);
         m.sgate = c.take<uint16_t>(T * SFF, ok); m.sup = c.take<uint16_t>(T * SFF, ok);
         m.shared = c.take<uint16_t>(T * N, ok); m.sg = c.take<float>(T, ok);
         if (mp.any) {
@@ -428,7 +323,6 @@ bool Prefill::carve(size_t T, void* alloc) {
     for (int i = 0; i < DQ; ++i) { m.dq_gu[i] = o.take<uint16_t>(2 * FF * N, ok); m.dq_d[i] = o.take<uint16_t>(N * FF, ok); }
     if (mmq_plan().any) {
         const MmqPlan& mp = mmq_plan();
-        m.ids_identity = o.take<int32_t>(T * K, ok);
         m.bounds_dev = o.take<int32_t>((size_t) (2 * (m.g->n_expert + m.g->n_expert / MMQ_GROUP + 2)), ok);
         m.grp_gu = o.take<uint8_t>(MMQ_GROUP * mp.gu_max + MMQ_TAIL, ok);
         m.grp_d = o.take<uint8_t>(MMQ_GROUP * mp.d_max + MMQ_TAIL + MMQ_SCALES, ok);
@@ -518,8 +412,8 @@ uint64_t Prefill::bytes_needed(const core::ModelGeometry& g, const core::Session
     const int64_t cap = basalt::kernels::qsa_selection_width(basalt::kernels::kTopkMaxCells, s);
     const int64_t max_blocks = ss.qsa_states[ss.qsa_primary()].max_cells / s.idx_block + 2;
     o.take<uint8_t>((size_t) std::max({gdn_set_bytes(T, g.native_dense), qsa_set_bytes(T, cap, max_blocks, 256, 32, s, qsa_bf16_layout(ss, s, cap)),
-                                       moe_set_bytes(T, g.n_expert, fused_layout(T, true), fp4_fused_layout(T, true)),
-                                       hc_set_bytes(T, g.hc_bf16, moe_set_bytes(T, g.n_expert, fused_layout(T, true), fp4_fused_layout(T, true)))}), ok);
+                                       moe_set_bytes(T, g.n_expert, fused_layout(T, true)),
+                                       hc_set_bytes(T, g.hc_bf16, moe_set_bytes(T, g.n_expert, fused_layout(T, true)))}), ok);
     for (int i = 0; i < DQ; ++i) { o.take<uint16_t>(2 * FF * N, ok); o.take<uint16_t>(N * FF, ok); }
     if (mmq_plan().any) {
         const MmqPlan& mp = mmq_plan();
@@ -556,13 +450,12 @@ bool Prefill::layout_fits(const core::ModelGeometry& g, core::SessionState& ss, 
     // the hc read that ends a MoE half sums the combine's inputs while it writes the row scales and the normed rows'
     // image: those must not alias them
     const size_t T = (size_t) chunk;
-    const bool fp4_fz = fp4_fused_layout(T, m.src != nullptr);
     const auto span = [](const void* p, size_t bytes) {
         return std::pair<uintptr_t, uintptr_t>{(uintptr_t) p, (uintptr_t) p + (p != nullptr ? bytes : 0)};
     };
     const std::pair<uintptr_t, uintptr_t> written[] = {span(m.grs, T * HC * 4), span(m.xn16, T * D * 2)};
     const std::pair<uintptr_t, uintptr_t> read[] = {span(m.w, T * K * 4), span(m.slot_dev, T * K * 4),
-                                                    span(m.Dm, dm_floats(T, fp4_fz) * 4), span(m.shared, T * N * 2),
+                                                    span(m.Dm, T * K * N * 4), span(m.shared, T * N * 2),
                                                     span(m.sg, T * 4)};
     for (const auto& a : written)
         for (const auto& b : read)

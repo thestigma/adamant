@@ -4,7 +4,6 @@
 #include "basalt/models/qwen4exp/decode/native_head.hpp"
 #include "basalt/models/qwen4exp/prefill/gemm.hpp"
 #include "basalt/prefill/moe_mmq.hpp"
-#include "basalt/prefill/moe_fp4.hpp"
 #include "basalt/models/qwen4exp/prefill/kernels.hpp"
 #include "basalt/log.hpp"
 #include <algorithm>
@@ -35,11 +34,6 @@ void Prefill::Run::Chunk::Experts::Group::prepare_products() {
             cudaMemcpyAsync(m.bounds_dev, m.bounds_host.data(), m.bounds_host.size() * 4,
                             cudaMemcpyHostToDevice, m.cs);
         }
-        if (fp4_l) {   // the activations as FP4, once per token: the gate/up product reads a row's token
-            const Fp4Ptrs fp = fp4_ptrs(m.Xq, m.Hq, m.T, m.g->n_expert);
-            if (m.mixed32_ok) fp4::quantize_tokens(m.mixed, T, N, N, fp.a4x, fp.gsx, m.cs);
-            else fp4::quantize_tokens_f16(m.mixed_h, T, N, N, fp.a4x, fp.gsx, m.cs);
-        }
     } else {
         gather_rows16(m.mixed_h, m.src_dev, m.Xs, T * K, N, m.cs);
     }
@@ -47,12 +41,11 @@ void Prefill::Run::Chunk::Experts::Group::prepare_products() {
 }
 
 void Prefill::Run::Chunk::Experts::Group::flush() {
-    if (fp4_l) { fp4_flush(); return; }
     if (gg.n <= gg.first) return;
     const auto& f = lay.fmt[(size_t) l];
-    if (gg_nslots > 0) {   // the copies land in order: the last one covers the others
-        cudaStreamWaitEvent(m.cs, m.copied[gg_slots[gg_nslots - 1]], 0);
-    }
+    // Copy-ahead slots need not follow group order.
+    for (int i = 0; i < gg_nslots; ++i)
+        cudaStreamWaitEvent(m.cs, m.copied[gg_slots[i]], 0);
     float* sc = f.tail ? grp_scales(m.grp_d) : nullptr;
     if (!mmq::gather_native_group(gg, f.up_off, mmq_gb, f.down_off, mmq_db, m.grp_gu, mmq_gub,
                                   m.grp_d, mmq_db, m.cs, sc ? f.bytes - f.tail : 0, sc, mmq_ub)) {
@@ -113,7 +106,7 @@ bool Prefill::Run::Chunk::Experts::Group::compute_mmq(size_t j, const uint8_t* b
     }
     mmq::Product gu;
     gu.w = m.grp_gu; gu.type = mmq_gt; gu.w_rows = 2 * FF; gu.w_cols = N; gu.expert_bytes = mmq_gub;
-    gu.n = ngx; gu.xq = m.Xq; gu.bounds = m.bounds_dev + j0; gu.ids = m.ids_identity;
+    gu.n = ngx; gu.xq = m.Xq; gu.bounds = m.bounds_dev + j0; gu.ids = nullptr;
     gu.total_rows = T * K; gu.max_rows = maxr; gu.dst = m.GU; gu.ld_dst = 2 * FF;
     if (in_place) gu.w_ptrs = ptrs;
     // gate rows and up rows of two types (or, in place, not adjacent in the blob): a product each, into the two halves of GU
@@ -132,7 +125,7 @@ bool Prefill::Run::Chunk::Experts::Group::compute_mmq(size_t j, const uint8_t* b
     mmq::Product dn;
     dn.w = m.grp_d; dn.type = mmq_dt; dn.w_rows = N; dn.w_cols = FF; dn.expert_bytes = mmq_db;
     dn.n = ngx; dn.xq = m.Hq; dn.bounds = m.bounds_dev + n + 1 + g * (MMQ_GROUP + 1);
-    dn.ids = m.ids_identity; dn.total_rows = nr; dn.max_rows = maxr; dn.dst = m.Dm + r0 * N;
+    dn.ids = nullptr; dn.total_rows = nr; dn.max_rows = maxr; dn.dst = m.Dm + r0 * N;
     dn.ld_dst = N;
     if (in_place) dn.w_ptrs = ptrs + 2 * mmq::kGatherGroupMax;
     m.mmq_ctx->run(dn, m.cs);

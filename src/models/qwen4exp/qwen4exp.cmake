@@ -52,8 +52,6 @@ add_library(model_qwen4exp_kernels STATIC
   src/models/qwen4exp/kernels/dense_tc.cu
   src/models/qwen4exp/kernels/dense_w8a8.cu
   src/models/qwen4exp/kernels/dense_sk.cu
-  src/models/qwen4exp/kernels/mid_chain.cu
-  src/models/qwen4exp/kernels/mid_chain_a3b.cu
   src/models/qwen4exp/kernels/qsa_mid.cu
   src/models/qwen4exp/kernels/hc_fused.cu
   src/models/qwen4exp/kernels/hc_fused_a3b.cu
@@ -142,7 +140,6 @@ add_library(model_qwen4exp_prefill STATIC src/models/qwen4exp/prefill/gemm.cu sr
   src/models/qwen4exp/prefill/experts.cpp
   src/models/qwen4exp/prefill/expert_fused.cpp
   src/models/qwen4exp/prefill/expert_mmq.cpp
-  src/models/qwen4exp/prefill/expert_fp4.cpp
   src/models/qwen4exp/prefill/expert_fp16.cpp
   src/models/qwen4exp/prefill/peer_experts.cpp
   src/models/qwen4exp/prefill/expert_stream.cpp
