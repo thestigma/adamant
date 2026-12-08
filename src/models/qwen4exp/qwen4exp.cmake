@@ -65,9 +65,13 @@ if(BASALT_CUDA_CC LESS 89)
   target_sources(model_qwen4exp_kernels PRIVATE src/models/qwen4exp/kernels/mid_chain_stub.cpp)
 endif()
 # the 2048-wide hyper-connection read as NInfer's FP8 mix chain (FP8 block-scaled mma: needs sm_90a+ instructions)
-# Adamant: hc_fp8_mix and its fp8_tma/prefill_i8 dependencies are excluded -- the block-scaled mma and griddepcontrol
-# PTX have no sm_86/sm_89 form (same carve-out as prefill_fp4); the headers stay for the templated host declarations.
+# Adamant: hc_fp8_mix and its fp8_tma dependency are excluded -- the block-scaled mma and griddepcontrol
+# PTX have no sm_86/sm_89 form (same carve-out as prefill_fp4); the headers stay for the templated host
+# declarations. prefill_i8 is NOT excluded: i8_gemm.cu was re-derived TMA-free (12db732a).
 target_link_libraries(model_qwen4exp_kernels PUBLIC kernels kernels_cpu)
+# v0.7.1's dense_w8a8.cu (the W8A8 head's int8 planes) calls prefill::i8::gemm/gemv_segmented; the reference
+# had no such TU, so the prefill_i8 link edge is new here (the lib is de-TMA sm_86-clean, 12db732a)
+target_link_libraries(model_qwen4exp_kernels PUBLIC prefill_i8)
 
 # The composed layer: layer and session, the verify windows, the MTP drafter, the conversation state.
 add_library(model_qwen4exp_engine STATIC src/models/qwen4exp/decode/layer.cpp src/models/qwen4exp/decode/expert_dispatch.cpp
