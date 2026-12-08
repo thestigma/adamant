@@ -397,7 +397,6 @@ __global__ void __launch_bounds__(128) f32_rows_dot_kernel(const float* __restri
 // bf16_gdn_gating_proj_gemm_mma fuses the same gating into the a/b projection's epilogue over a split K.
 constexpr int GP_AHEAD = 1;   // K / GP_S must be a multiple of 32 GP_AHEAD
 constexpr int GP_S = 8, GP_TT = 64;
-constexpr int kGpRows = (GP_TT / GP_S + 1) * 16;   // the kernel's max write row + 1 (see the part[] note)
 // In: FP32 x (two BF16 terms) or BF16 x (exact: one term); GP_HV the value heads (48 or 32)
 template <class In, int GP_HV>
 __global__ void __launch_bounds__(128)
@@ -407,12 +406,8 @@ __global__ void __launch_bounds__(128)
     // Adamant: the cluster split-K (map_shared_rank) is sm_90+; the parts ride global scratch with a per-tile
     // arrival counter (the hc8_gr cta_signal pattern), so a plain grid covers sm_86/sm_89
     constexpr int GP_LD = 2 * GP_HV + 8, GP_NF = 2 * GP_HV / 8;
-    // the second float2 of each warp's 16-row strip lands on row warp*16+g+8+8 (max 71): the upstream
-    // part[GP_TT * GP_LD] (63 rows) overflows its smem there -- on sm_90 the stray rows hit adjacent
-    // padding and no reader names them, but any flat layout (or a checker) sees a real OOB. Rows 64..71
-    // alias row 0's padding-equivalent (never read: the consume loop stops at GP_TT); sizing the array
-    // for the full 72-row extent would push the static smem past the 48 KB static limit (ptxas 0xc000).
-    __shared__ __align__(16) float part[GP_TT * GP_LD + 16];
+    __shared__ __align__(16) float part[GP_TT * GP_LD];   // the two float2 writes hit rows warp*16+g and
+                                                           // warp*16+g+8 (g = lane >> 2 in 0..7): max row 63
     const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31, g = lane >> 2, c = lane & 3;
     const int rank = blockIdx.z;
     const int64_t tile0 = (int64_t) blockIdx.x * GP_TT, t0 = tile0 + warp * 16;
@@ -495,10 +490,8 @@ __global__ void __launch_bounds__(128)
         *reinterpret_cast<float2*>(part + (warp * 16 + g + 8) * GP_LD + 8 * j + 2 * c) = make_float2(acc[j][2], acc[j][3]);
     }
     // publish this rank's rows, then every rank's arrival on the tile's counter; the read waits for all GP_S
-    // kGpRows (72) is the write extent (max row warp*16+g+8+8 = 71, see the part[] note); the read loop below
-    // stays tl < GP_TT (64), so rows 64..71 are written and never read -- exactly the upstream smem layout
-    const int64_t base = (int64_t) blockIdx.x * GP_S * kGpRows * GP_LD + (int64_t) rank * kGpRows * GP_LD;
-    for (int r = tid; r < kGpRows; r += 128)
+    const int64_t base = (int64_t) blockIdx.x * GP_S * GP_TT * GP_LD + (int64_t) rank * GP_TT * GP_LD;
+    for (int r = tid; r < GP_TT; r += 128)
         for (int j = 0; j < GP_LD; ++j) scratch[base + (int64_t) r * GP_LD + j] = part[r * GP_LD + j];
     __threadfence();
     __shared__ unsigned done;
@@ -1066,7 +1059,7 @@ void gdn_gating_proj(const float* x, const uint16_t* w_ab, const float* dt, cons
     const int64_t tiles = grid.x;
     float* scratch = nullptr;
     unsigned* epoch = nullptr;
-    if (cudaMalloc(&scratch, (size_t) tiles * GP_S * kGpRows * (2 * HV + 8) * sizeof(float)) != cudaSuccess ||
+    if (cudaMalloc(&scratch, (size_t) tiles * GP_S * GP_TT * (2 * HV + 8) * sizeof(float)) != cudaSuccess ||
         cudaMalloc(&epoch, (size_t) tiles * sizeof(unsigned)) != cudaSuccess ||
         cudaMemsetAsync(epoch, 0, (size_t) tiles * sizeof(unsigned), (cudaStream_t) stream) != cudaSuccess) {
         basalt::log::error("basalt", "gdn_gating_proj: scratch allocation failed");
@@ -1090,7 +1083,7 @@ void gdn_gating_proj(const uint16_t* x, const uint16_t* w_ab, const float* dt, c
     const int64_t tiles = grid.x;
     float* scratch = nullptr;
     unsigned* epoch = nullptr;
-    if (cudaMalloc(&scratch, (size_t) tiles * GP_S * kGpRows * (2 * HV + 8) * sizeof(float)) != cudaSuccess ||
+    if (cudaMalloc(&scratch, (size_t) tiles * GP_S * GP_TT * (2 * HV + 8) * sizeof(float)) != cudaSuccess ||
         cudaMalloc(&epoch, (size_t) tiles * sizeof(unsigned)) != cudaSuccess ||
         cudaMemsetAsync(epoch, 0, (size_t) tiles * sizeof(unsigned), (cudaStream_t) stream) != cudaSuccess) {
         basalt::log::error("basalt", "gdn_gating_proj: scratch allocation failed");
