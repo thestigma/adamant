@@ -198,7 +198,8 @@ int main() {
         GpuChoice two;
         two.cards = {0, 1};
         two.mode = GpuMode::Peer;
-        CHECK_STR(check_gpu_modes(two, "Hy4-flash", hy4, ada), "gpu-mode peer: GPU 1 (RTX H100) is sm_90; Hy4-flash runs peer on " + kOurs + " cards");
+        // (the model-level sm_89-peer exemption went with -DPEER_ADA: a foreign peer is refused at pick())
+        CHECK_STR(check_gpu_modes(two, "Hy4-flash", hy4, ada), "");
         CHECK_STR(check_gpu_modes(two, "Qwen3.8-Flash-Next", GpuModes{4, 8, 0, true}, ada), "");
     }
     // The same cards with the slower one first.
@@ -230,16 +231,11 @@ int main() {
         CHECK_STR(pick("1,0", v, "split").error, "gpu 1,0: GPU 1 (RTX H100) is sm_90; the main card must be " + kOurs);
         CHECK_STR(pick("1", v).error, "gpu 1: GPU 1 (RTX H100) is sm_90; the main card must be " + kOurs);
         CHECK_STR(pick("0,1", v, "split").error,
-                  "gpu-mode split: GPU 1 (RTX H100) is sm_90; split and tensor run on " + kOurs + " cards (peer takes sm_89 in a -DPEER_ADA=ON build)");
+                  "gpu-mode split: GPU 1 (RTX H100) is sm_90; split and tensor run on " + kOurs + " cards");
         CHECK_STR(pick("all", v, "tensor").error,
-                  "gpu-mode tensor: GPU 1 (RTX H100) is sm_90; split and tensor run on " + kOurs + " cards (peer takes sm_89 in a -DPEER_ADA=ON build)");
-#if defined(BASALT_PEER_ADA)
-        CHECK_STR(cards(pick("0,1", v, "peer")), "0,1");
-        CHECK_STR(cards(pick("all", v, "peer")), "0,1");
-#else
-        CHECK_STR(pick("0,1", v, "peer").error, "gpu-mode peer: GPU 1 (RTX H100) is sm_90; peer takes sm_89 in a -DPEER_ADA=ON build");
-        CHECK_STR(pick("all", v, "peer").error, "gpu-mode peer: GPU 1 (RTX H100) is sm_90; peer takes sm_89 in a -DPEER_ADA=ON build");
-#endif
+                  "gpu-mode tensor: GPU 1 (RTX H100) is sm_90; split and tensor run on " + kOurs + " cards");
+        CHECK_STR(pick("0,1", v, "peer").error, "gpu-mode peer: GPU 1 (RTX H100) is sm_90; peer runs on " + kOurs + " cards");
+        CHECK_STR(pick("all", v, "peer").error, "gpu-mode peer: GPU 1 (RTX H100) is sm_90; peer runs on " + kOurs + " cards");
     }
     // A laptop's own card beside a desktop card in an enclosure: the order is the user's, and unset is GPU 0 alone.
     {
@@ -251,8 +247,8 @@ int main() {
     // A first card Basalt cannot run: unset is an error.
     {
         const std::vector<GpuCard> v = {card(0, "RTX H100", 9, 0, 1008, 24), card(1, "RTX 5090", kOursMajor, kOursMinor, 1792, 32)};
-        CHECK_STR(pick("", v).error, "gpu 0: GPU 0 (RTX 4090) is sm_89; the main card must be " + kOurs);
-        CHECK_STR(pick("all", v, "peer").error, "gpu all: GPU 0 (RTX 4090) is sm_89; the main card must be " + kOurs);
+        CHECK_STR(pick("", v).error, "gpu 0: GPU 0 (RTX H100) is sm_90; the main card must be " + kOurs);
+        CHECK_STR(pick("all", v, "peer").error, "gpu all: GPU 0 (RTX H100) is sm_90; the main card must be " + kOurs);
         CHECK_STR(cards(pick("1", v)), "1");
     }
     // No card list (no management library, no CUDA_VISIBLE_DEVICES): numbers pass, all cannot run.
