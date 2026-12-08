@@ -193,7 +193,7 @@ int main() {
         CHECK_STR(check_gpu_modes(pick("0,1,2,3,4", v, "split"), "Qwen3.8-Flash-Next", flash), "");
         CHECK_STR(check_gpu_modes(pick("0,1,2,3,4", v, "peer"), "Qwen3.8-Flash-Next", flash),
                   "gpu-mode peer: Qwen3.8-Flash-Next takes at most 4 cards (the main card and 3 peers); gpu names 5");
-        // an sm_89 peer, which only a -DPEER_ADA=ON build lists: a model whose peer kernels that build does not compile refuses it
+        // a foreign peer: every port build compiles the peer kernels for its own capability, so a model refuses the card
         const std::vector<GpuCard> ada = {card(0, "RTX 5090", kOursMajor, kOursMinor, 1792, 32), card(1, "RTX H100", 9, 0, 288, 16)};
         GpuChoice two;
         two.cards = {0, 1};
@@ -223,7 +223,7 @@ int main() {
         CHECK_STR(pick("1", v).error, "gpu 1: GPU 1 (RTX A100) is sm_90; the main card must be " + kOurs);
         CHECK_STR(pick("1,0", v, "peer").error, "gpu 1,0: GPU 1 (RTX A100) is sm_90; the main card must be " + kOurs);
     }
-    // An Ada (sm_89) card: never the main card; a peer only in a -DPEER_ADA=ON build; never in split or tensor
+    // A foreign card: never the main card, never a peer, never in split or tensor (the port has no sm_89-peer build) — the sm_90 example is foreign to every 86/89/12 build
     {
         const std::vector<GpuCard> v = {card(0, "RTX 5080", kOursMajor, kOursMinor, 960, 16), card(1, "RTX H100", 9, 0, 288, 16)};
         CHECK_STR(pick("1,0", v, "peer").error, "gpu 1,0: GPU 1 (RTX H100) is sm_90; the main card must be " + kOurs);
