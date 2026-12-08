@@ -371,7 +371,6 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
         std::string how;
         const double bw = link_gbps(o.reproducible, &how);
         main_link_gbps = bw;
-        o.pcie_probe_gbps = bw;
         if (bw > 0.0) {
             o.pcie_frac = pcie_frac_for_gbps(bw, base);
             basalt::log::info("basalt generate", "PCIe probe: %.1f GB/s host->device (%s) -> pcie_frac %.2f "

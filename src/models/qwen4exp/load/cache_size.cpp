@@ -37,10 +37,8 @@ int cache_size(Context& context) {
             return 1;
         }
         basalt::core::ExpertCache no_cache;
-        const int64_t no_tail = 0;
         context.peer_prompt_bytes = []() -> uint64_t { return 0; };
         context.xcache = &no_cache;
-        context.kv_tail_slots = &no_tail;
         return cache_fill(context);
     }
     // ---- R4's slot storage.  Allocated AFTER the weights and the session, so `cudaMemGetInfo` inside `open`

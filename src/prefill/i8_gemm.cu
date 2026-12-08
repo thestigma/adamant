@@ -1,8 +1,11 @@
 // src/prefill/i8_gemm.cu - see include/basalt/prefill/i8_gemm.hpp.
 // Adapted from NInfer (Apache-2.0), src/ops/linear/kernels/fp8/fp8_a8_tma_mma.cuh, fp8_a8_mma_common.cuh and
-// fp8_schedule.cuh (the row-scaled A8 TMA schedule): one producer warp streams 128-byte-swizzled TMA tiles of the
-// activations and the weights through an mbarrier ring, the consumer warps ping-pong their ldmatrix fragments over the
-// k32 steps of a stage and accumulate the whole K in registers; the token and row scales are applied once at the end.
+// fp8_schedule.cuh (the row-scaled A8 schedule, its Blackwell TMA producer on the port's cp.async staging): every
+// thread streams its 16-byte pieces of the 128-byte-swizzled activation and weight tiles into an ST-slot ring -- each
+// thread's wait_group covers its own share of a slot and the __syncthreads() after it publishes all the staging
+// threads' copies CTA-wide (the dm_experts_staged ordering) -- and the same threads, as the consumer warps, ping-pong
+// their ldmatrix fragments over the k32 steps of a stage and accumulate the whole K in registers; the token and row
+// scales are applied once at the end.
 // Here on the int8 mma (m16n8k32 s8, int32 accumulators: exact over any K the models have).
 #include "basalt/prefill/i8_gemm.hpp"
 #include "basalt/prefill/i8_rows.cuh"
@@ -33,11 +36,6 @@ void ck(const char* what) {
     }
 }
 
-struct alignas(64) TmaDesc {
-    unsigned long long w[16];
-};
-static_assert(sizeof(TmaDesc) == sizeof(CUtensorMap), "a descriptor argument is the descriptor's size");
-
 struct Seg {
     const float* scale;   // [rows]
     void* dst;            // FP32, or BF16 (StoreBF16)
@@ -47,7 +45,9 @@ struct Seg {
     int part_off;         // split K: the segment's first row in a split's sums
 };
 struct Args {
-    TmaDesc tm[1 + kMaxSegments];   // activations, then each segment's weights
+    const int8_t* act;               // activations: the int8 codes [tokens][ld]
+    const int8_t* w[1 + kMaxSegments];   // each segment's weight codes [rows][ld], by segment index + 1 (the few-token form's row pointers ride here too)
+    int64_t ld;                      // w_cols: the codes' row stride in bytes, a multiple of BK
     Seg seg[kMaxSegments];
     const float* a_scale;           // [tokens]
     int* part;                      // split K: the splits' int32 sums [split][tokens][part_ld] (each segment's rows from its
@@ -87,7 +87,7 @@ struct Cfg {
     static constexpr int WTOK = BT / WT, WROW = BR / WR;
     static constexpr int MT = WTOK / 16, MR = WROW / 8;
     static constexpr int ACT = ST * BT * BK, WGT = ST * BR * BK;
-    static constexpr int SMEM = ACT + WGT + 2 * ST * 8;
+    static constexpr int SMEM = ACT + WGT;   // no mbarrier words: the ring is the cp.async groups' order
     static_assert(WTOK % 16 == 0 && WROW % 8 == 0 && BR <= 256 && BT <= 256 && SMEM <= 99 * 1024);
 };
 using Big = Cfg<128, 256, 2, 4, 2>;     // NInfer's 128x256x128, warps 2x4, two stages
@@ -104,55 +104,58 @@ __device__ __forceinline__ void mma_s8(int (&c)[4], unsigned a0, unsigned a1, un
                  : "+r"(c[0]), "+r"(c[1]), "+r"(c[2]), "+r"(c[3])
                  : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1));
 }
-__device__ __forceinline__ void mb_init(unsigned long long* b, unsigned n) {
-    asm volatile("mbarrier.init.shared::cta.b64 [%0], %1;" ::"r"(su(b)), "r"(n) : "memory");
+// One 16-byte piece of a tile row from global memory into its swizzled shared slot (the port's cp.async staging:
+// hc_fused.cu's cp_async16/cp_commit/cp_wait, here over [rows][BK] tiles of a [rows][ld] matrix)
+__device__ __forceinline__ void cp_async16(void* dst, const void* src) {
+    asm volatile("cp.async.cg.shared.global [%0], [%1], 16;" ::"r"(su(dst)), "l"(src) : "memory");
 }
-__device__ __forceinline__ void mb_wait(unsigned long long* b, unsigned phase) {
-    asm volatile("{\n.reg .pred d;\nw_%=:\nmbarrier.try_wait.parity.shared::cta.b64 d, [%0], %1, %2;\n@d bra e_%=;\nbra w_%=;\ne_%=:\n}\n"
-                 ::"r"(su(b)), "r"(phase), "r"(0x989680u) : "memory");
-}
-__device__ __forceinline__ void mb_arrive(unsigned long long* b) {
-    asm volatile("mbarrier.arrive.shared::cta.b64 _, [%0];" ::"r"(su(b)) : "memory");
-}
-__device__ __forceinline__ void mb_expect(unsigned long long* b, unsigned bytes) {
-    asm volatile("mbarrier.arrive.expect_tx.shared::cta.b64 _, [%0], %1;" ::"r"(su(b)), "r"(bytes) : "memory");
-}
-__device__ __forceinline__ void tma2d(void* dst, const TmaDesc* map, int k, int row, unsigned long long* bar) {
-    asm volatile("cp.async.bulk.tensor.2d.shared::cta.global.tile.mbarrier::complete_tx::bytes [%0], [%1, {%2, %3}], [%4];"
-                 ::"r"(su(dst)), "l"(map), "r"(k), "r"(row), "r"(su(bar)) : "memory");
-}
+__device__ __forceinline__ void cp_commit() { asm volatile("cp.async.commit_group;" ::: "memory"); }
+// This thread's pieces of the oldest open group have landed; the __syncthreads() that follows publishes them CTA-wide
+template <int N>
+__device__ __forceinline__ void cp_wait() { asm volatile("cp.async.wait_group %0;" ::"n"(N) : "memory"); }
 // the TMA 128-byte swizzle of a [rows][128] tile
 __device__ __forceinline__ int sw(int row, int byte) { return row * BK + (byte ^ ((row & 7) << 4)); }
 
 template <class C>
-__global__ void __launch_bounds__(C::NT, 1) gemm_kernel(const __grid_constant__ Args p) {
+__global__ void __launch_bounds__(C::NT, 1) gemm_kernel(const Args p) {
     extern __shared__ __align__(1024) unsigned char raw[];
     unsigned char* act = raw;
     unsigned char* wt = raw + C::ACT;
-    unsigned long long* full = reinterpret_cast<unsigned long long*>(raw + C::ACT + C::WGT);
-    unsigned long long* empty = full + C::ST;
     // a piece: the stages [kt0, kt0 + kn) of one output tile. A tile CTA runs one piece (its tile, or its split's share of
     // it); a stream-K CTA runs its share of the sk units, a piece per tile the share touches
     struct Piece {
-        int si, row0, tok0, kt0, kn;
+        int si, row0, tok0, kt0, kn, split;
     };
     const int row_tiles = p.tiles / p.tok_tiles;
-    auto tile_piece = [&](int row_tile, int tok_tile, int kt0, int kn) {
+    auto tile_piece = [&](int row_tile, int tok_tile, int kt0, int kn, int split) {
         int si = 0;
         for (int i = 1; i < p.nseg; ++i)
             if (row_tile >= p.seg[i].tile0) si = i;
-        return Piece{si, (row_tile - p.seg[si].tile0) * C::BR, tok_tile * C::BT, kt0, kn};
+        return Piece{si, (row_tile - p.seg[si].tile0) * C::BR, tok_tile * C::BT, kt0, kn, split};
     };
     const bool skc = !p.persist && (int) blockIdx.x >= p.tiles * p.splits;
-    int u0 = 0, u1 = 0, split = 0;
+    int u0 = 0, u1 = 0;
     if (skc) {
         const int j = (int) blockIdx.x - p.tiles * p.splits;
         u0 = (int) ((int64_t) p.sk_units * j / p.sk_ctas);
         u1 = (int) ((int64_t) p.sk_units * (j + 1) / p.sk_ctas);
     }
-    // a tile CTA's piece (blockIdx.x then, persistent, every gridDim.x-th tile after it)
-    auto piece_of = [&](int b) {
-        split = b / p.tiles;
+    const int kps = p.k_tiles / p.splits;
+    // the piece of this CTA's stage u (its share's absolute unit u0 + u for a stream-K CTA), and its stage within: a
+    // tile CTA's piece i is its tile (persistent: the i-th of its gridDim.x-stride tiles); a share's unit its tile
+    auto piece_at = [&](int u, int& kt) {
+        if (skc) {
+            // the share's unit u0 + u sits in tile a / k_tiles at stage k; its piece is the maximal run from the
+            // piece start (the share's first unit, or a tile boundary) to the tile's or the share's end
+            const int a = u0 + u, t = a / p.k_tiles, k = a - t * p.k_tiles;
+            const int ap = max(u0, a - k), k0 = ap - (ap / p.k_tiles) * p.k_tiles;
+            kt = k - k0;
+            return tile_piece(t % row_tiles, p.sk_tok0 + t / row_tiles, k0, min(p.k_tiles - k0, u1 - ap), 0);
+        }
+        const int i = u / kps;
+        kt = u - i * kps;
+        const int b = p.persist ? (int) blockIdx.x + i * (int) gridDim.x : (int) blockIdx.x;
+        const int split = b / p.tiles;
         const int tile = b - split * p.tiles;
         // the raster: p.group token tiles at a time, token tiles fastest inside the group, then the next row tile (a
         // group of every token tile: tokens fastest; a group of one: rows fastest). The CTAs resident at once read a row
@@ -160,84 +163,86 @@ __global__ void __launch_bounds__(C::NT, 1) gemm_kernel(const __grid_constant__ 
         // sweep by: each weight is read once a group, each activation once a sweep
         const int first = tile / (p.group * row_tiles) * p.group;
         const int gsz = min(p.group, p.tok_tiles - first), in = tile - first * row_tiles;
-        const int kps = p.k_tiles / p.splits;
-        return tile_piece(in / gsz, first + in % gsz, split * kps, kps);
+        return tile_piece(in / gsz, first + in % gsz, split * kps, kps, split);
     };
-    // the pieces in order: a stream-K share's units u0..u1, tile by tile (row tiles fastest)
-    auto for_pieces = [&](auto&& f) {
-        if (!skc) {
-            if (!p.persist) { f(piece_of((int) blockIdx.x)); return; }
-            for (int b = (int) blockIdx.x; b < p.tiles; b += (int) gridDim.x) f(piece_of(b));
-            return;
-        }
-        for (int u = u0; u < u1;) {
-            const int t = u / p.k_tiles, k0 = u - t * p.k_tiles, kn = min(p.k_tiles - k0, u1 - u);
-            f(tile_piece(t % row_tiles, p.sk_tok0 + t / row_tiles, k0, kn));
-            u += kn;
+    // the stages this CTA runs: its pieces' kps stages, or its share's units
+    const int nst = skc ? u1 - u0 : (p.persist ? ((p.tiles - (int) blockIdx.x + (int) gridDim.x - 1) / (int) gridDim.x) * kps : kps);
+    // stage u into the ring's slot u % ST: every thread copies its share of the stage's activation and weight rows,
+    // BK bytes each, into the swizzled tile. cp.async completes per-thread: this thread's wait_group covers its own
+    // pieces of the slot, and the __syncthreads() after it publishes every staging thread's pieces CTA-wide; the same
+    // barrier says every thread has finished reading slot (u + ST - 1) % ST of stage u - 1, so it is free to refill
+    // (the consumers are the stagers: no empty-ring arrive, no full-ring phase parity)
+    constexpr int BKC = BK / 16;   // the 16-byte pieces of one swizzled row
+    auto issue = [&](int u) {
+        int kt;
+        const Piece pc = piece_at(u, kt);
+        const int st = u % C::ST;
+        const int64_t k = ((int64_t) pc.kt0 + kt) * BK;
+        unsigned char* ad = act + st * C::BT * BK;
+        unsigned char* wd = wt + st * C::BR * BK;
+        const int8_t* asrc = p.act + (int64_t) pc.tok0 * p.ld + k;
+        const int8_t* wsrc = p.w[1 + pc.si] + (int64_t) pc.row0 * p.ld + k;
+        // a last tile's rows past the matrix skip the copy: the TMA zero-filled them, and their outputs are guarded
+        const int arows = min(C::BT, p.ntok - pc.tok0), wrows = min(C::BR, p.seg[pc.si].rows - pc.row0);
+        for (int q = threadIdx.x; q < (C::BT + C::BR) * BKC; q += C::NT) {
+            const int r = q / BKC, c = q - r * BKC;
+            if (r < C::BT) {
+                if (r < arows) cp_async16(ad + sw(r, c * 16), asrc + (int64_t) r * p.ld + c * 16);
+            } else if (r - C::BT < wrows) {
+                cp_async16(wd + sw(r - C::BT, c * 16), wsrc + (int64_t) (r - C::BT) * p.ld + c * 16);
+            }
         }
     };
-    if (threadIdx.x == 0) {
-#pragma unroll
-        for (int s = 0; s < C::ST; ++s) {
-            mb_init(full + s, 1);
-            mb_init(empty + s, C::WT * C::WR);
-        }
-        asm volatile("fence.mbarrier_init.release.cluster;" ::: "memory");
-    }
-    __syncthreads();
-    if (threadIdx.x < 32) {
-        if (threadIdx.x == 0) {
-            int n = 0;   // the stages issued so far: the ring's slot and phase run on across pieces
-            for_pieces([&](const Piece& pc) {
-                for (int kt = 0; kt < pc.kn; ++kt, ++n) {
-                    const int st = n % C::ST;
-                    mb_wait(empty + st, 1u ^ ((n / C::ST) & 1u));
-                    mb_expect(full + st, (C::BT + C::BR) * BK);
-                    tma2d(act + st * C::BT * BK, &p.tm[0], (pc.kt0 + kt) * BK, pc.tok0, full + st);
-                    tma2d(wt + st * C::BR * BK, &p.tm[1 + pc.si], (pc.kt0 + kt) * BK, pc.row0, full + st);
-                }
-            });
-        }
-        return;
-    }
-    const int tid = threadIdx.x - 32, lane = tid & 31, warp = tid >> 5, wtk = warp / C::WR, wrw = warp % C::WR;
+    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5, wtk = warp / C::WR, wrw = warp % C::WR;
     const int am = lane >> 3, a_row = (lane & 7) + ((am & 1) << 3), a_col = (am >> 1) * 16;
     // B: two 8-row tiles a ldmatrix.x4 (matrices: rows 0-7 then 8-15 of the pair, bytes 0-15 then 16-31 of the k32 step)
     const int b_row = (lane & 7) + ((lane >> 4) << 3), b_col = ((lane >> 3) & 1) * 16;
     static_assert(C::MR % 2 == 0);
-    int n = 0;
-    for_pieces([&](const Piece& pc) {
-        int acc[C::MT][C::MR][4] = {};
-        for (int kt = 0; kt < pc.kn; ++kt, ++n) {
-            const int st = n % C::ST;
-            mb_wait(full + st, (n / C::ST) & 1u);
-            const unsigned char* as = act + st * C::BT * BK;
-            const unsigned char* ws = wt + st * C::BR * BK;
-            unsigned af[2][C::MT][4], bf[2][C::MR][2];
-            auto load = [&](int ks, unsigned (&a)[C::MT][4], unsigned (&b)[C::MR][2]) {
+    int acc[C::MT][C::MR][4];
+    for (int u = 0; u < C::ST - 1; ++u) {   // fill the ring: stages 0..ST-2 (an empty commit keeps every thread's groups in step)
+        if (u < nst) issue(u);
+        cp_commit();
+    }
+    for (int u = 0; u < nst; ++u) {
+        cp_wait<C::ST - 2>();   // this thread's pieces of stage u have landed
+        __syncthreads();        // stage u is in for every thread, and stage u - 1's reads are done: its slot is free
+        if (u + C::ST - 1 < nst) issue(u + C::ST - 1);
+        cp_commit();
+        int kt;
+        const Piece pc = piece_at(u, kt);
+        if (kt == 0) {
 #pragma unroll
-                for (int mt = 0; mt < C::MT; ++mt)
-                    ldsm4(a[mt][0], a[mt][1], a[mt][2], a[mt][3], su(as + sw(wtk * C::WTOK + mt * 16 + a_row, ks * 32 + a_col)));
+            for (int mt = 0; mt < C::MT; ++mt)
 #pragma unroll
-                for (int mr = 0; mr < C::MR; mr += 2)
-                    ldsm4(b[mr][0], b[mr][1], b[mr + 1][0], b[mr + 1][1], su(ws + sw(wrw * C::WROW + mr * 8 + b_row, ks * 32 + b_col)));
-            };
-            load(0, af[0], bf[0]);
+                for (int mr = 0; mr < C::MR; ++mr)
 #pragma unroll
-            for (int ks = 0; ks < BK / 32; ++ks) {
-                const int slot = ks & 1;
-                if (ks + 1 < BK / 32) load(ks + 1, af[slot ^ 1], bf[slot ^ 1]);
-#pragma unroll
-                for (int mt = 0; mt < C::MT; ++mt)
-#pragma unroll
-                    for (int mr = 0; mr < C::MR; ++mr)
-                        mma_s8(acc[mt][mr], af[slot][mt][0], af[slot][mt][1], af[slot][mt][2], af[slot][mt][3], bf[slot][mr][0],
-                               bf[slot][mr][1]);
-            }
-            // release once every lane of the warp has finished its shared reads
-            __syncwarp();
-            if (lane == 0) mb_arrive(empty + st);
+                    for (int i = 0; i < 4; ++i) acc[mt][mr][i] = 0;
         }
+        const int st = u % C::ST;
+        const unsigned char* as = act + st * C::BT * BK;
+        const unsigned char* ws = wt + st * C::BR * BK;
+        unsigned af[2][C::MT][4], bf[2][C::MR][2];
+        auto load = [&](int ks, unsigned (&a)[C::MT][4], unsigned (&b)[C::MR][2]) {
+#pragma unroll
+            for (int mt = 0; mt < C::MT; ++mt)
+                ldsm4(a[mt][0], a[mt][1], a[mt][2], a[mt][3], su(as + sw(wtk * C::WTOK + mt * 16 + a_row, ks * 32 + a_col)));
+#pragma unroll
+            for (int mr = 0; mr < C::MR; mr += 2)
+                ldsm4(b[mr][0], b[mr][1], b[mr + 1][0], b[mr + 1][1], su(ws + sw(wrw * C::WROW + mr * 8 + b_row, ks * 32 + b_col)));
+        };
+        load(0, af[0], bf[0]);
+#pragma unroll
+        for (int ks = 0; ks < BK / 32; ++ks) {
+            const int slot = ks & 1;
+            if (ks + 1 < BK / 32) load(ks + 1, af[slot ^ 1], bf[slot ^ 1]);
+#pragma unroll
+            for (int mt = 0; mt < C::MT; ++mt)
+#pragma unroll
+                for (int mr = 0; mr < C::MR; ++mr)
+                    mma_s8(acc[mt][mr], af[slot][mt][0], af[slot][mt][1], af[slot][mt][2], af[slot][mt][3], bf[slot][mr][0],
+                           bf[slot][mr][1]);
+        }
+        if (kt != pc.kn - 1) continue;   // the piece's next stage
         const Seg sg = p.seg[pc.si];
         const int g = lane >> 2, c2 = 2 * (lane & 3);
 #pragma unroll
@@ -259,7 +264,7 @@ __global__ void __launch_bounds__(C::NT, 1) gemm_kernel(const __grid_constant__ 
                     continue;
                 }
                 if (p.part != nullptr) {   // the split's exact sums; i8_finish adds the splits and scales them
-                    int* prow = p.part + ((int64_t) split * p.ntok + tk) * p.part_ld + sg.part_off;
+                    int* prow = p.part + ((int64_t) pc.split * p.ntok + tk) * p.part_ld + sg.part_off;
 #pragma unroll
                     for (int mr = 0; mr < C::MR; ++mr) {
                         const int r = pc.row0 + wrw * C::WROW + mr * 8 + c2;
@@ -278,7 +283,7 @@ __global__ void __launch_bounds__(C::NT, 1) gemm_kernel(const __grid_constant__ 
                               p.epi);
                 }
             }
-    });
+    }
 }
 
 // The splits' sums of a split-K product added (exact in int32, so in any order) and stored as the GEMM's epilogue would:
@@ -304,7 +309,7 @@ __global__ void __launch_bounds__(256) finish_kernel(const int* __restrict__ par
 // exact int32 dot product and then the GEMM's own epilogue arithmetic, so the bits are the GEMM's.
 constexpr int GV_WARPS = 8;
 template <int T>
-__global__ void __launch_bounds__(GV_WARPS * 32) gemv_kernel(const __grid_constant__ Args p, const void* __restrict__ act,
+__global__ void __launch_bounds__(GV_WARPS * 32) gemv_kernel(const Args p, const void* __restrict__ act,
                                                              int64_t K) {
     const int lane = threadIdx.x & 31;
     int64_t row = (int64_t) blockIdx.x * GV_WARPS + (threadIdx.x >> 5);
@@ -313,7 +318,7 @@ __global__ void __launch_bounds__(GV_WARPS * 32) gemv_kernel(const __grid_consta
     const Seg sg = p.seg[si];
     if (row >= sg.rows) return;
     const int64_t wrow = sg.ids != nullptr ? (int64_t) max(__ldg(sg.ids + row), 0) : row;
-    const int8_t* wr = reinterpret_cast<const int8_t*>(p.tm[1 + si].w[0]) + wrow * K;
+    const int8_t* wr = p.w[1 + si] + wrow * K;
     const int8_t* a = static_cast<const int8_t*>(act);
     int sum[T];
 #pragma unroll
@@ -384,36 +389,6 @@ __global__ void __launch_bounds__(QT) quantize_kernel(const T* __restrict__ x, i
 }
 
 size_t scale_off(int64_t rows, int64_t cols) { return ((size_t) rows * (size_t) cols + 15) & ~(size_t) 15; }
-
-using EncodeFn = CUresult (*)(CUtensorMap*, CUtensorMapDataType, cuuint32_t, void*, const cuuint64_t*, const cuuint64_t*,
-                              const cuuint32_t*, const cuuint32_t*, CUtensorMapInterleave, CUtensorMapSwizzle,
-                              CUtensorMapL2promotion, CUtensorMapFloatOOBfill);
-EncodeFn encode_fn() {
-    static const EncodeFn f = [] {
-        void* fp = nullptr;
-        cudaDriverEntryPointQueryResult q{};
-        if (cudaGetDriverEntryPointByVersion("cuTensorMapEncodeTiled", &fp, 12000, cudaEnableDefault, &q) != cudaSuccess ||
-            q != cudaDriverEntryPointSuccess) {
-            cudaGetLastError();
-            return (EncodeFn) nullptr;
-        }
-        return reinterpret_cast<EncodeFn>(fp);
-    }();
-    return f;
-}
-void tmap(TmaDesc* out, const void* base, int64_t rows, int64_t cols, int box_rows) {
-    const EncodeFn f = encode_fn();
-    CUtensorMap m{};
-    const cuuint64_t dim[2] = {(cuuint64_t) cols, (cuuint64_t) rows}, str[1] = {(cuuint64_t) cols};
-    const cuuint32_t box[2] = {(cuuint32_t) BK, (cuuint32_t) box_rows}, es[2] = {1, 1};
-    if (f == nullptr || f(&m, CU_TENSOR_MAP_DATA_TYPE_UINT8, 2, const_cast<void*>(base), dim, str, box, es,
-                          CU_TENSOR_MAP_INTERLEAVE_NONE, CU_TENSOR_MAP_SWIZZLE_128B, CU_TENSOR_MAP_L2_PROMOTION_L2_256B,
-                          CU_TENSOR_MAP_FLOAT_OOB_FILL_NONE) != CUDA_SUCCESS) {
-        basalt::log::error("basalt", "i8 gemm: tensor map for a [%lld x %lld] matrix", (long long) rows, (long long) cols);
-        std::exit(1);
-    }
-    std::memcpy(out, &m, sizeof m);
-}
 
 int sm_count() {
     static std::atomic<int> n{0};
@@ -494,11 +469,12 @@ void launch(const Segment* seg, int nseg, int64_t w_cols, const void* act, int64
         raised[dev].store(true, std::memory_order_release);
     }
     Args p{};
-    tmap(&p.tm[0], act, tokens, w_cols, C::BT);
+    p.act = static_cast<const int8_t*>(act);
+    p.ld = w_cols;
     int tiles = 0;
     for (int i = 0; i < nseg; ++i) {
         const Segment& s = seg[i];
-        tmap(&p.tm[1 + i], s.w, s.rows, w_cols, C::BR);
+        p.w[1 + i] = static_cast<const int8_t*>(s.w);
         p.seg[i] = {s.scales ? s.scales : plane_scales(const_cast<void*>(s.w), s.rows, w_cols), s.dst, s.ld_dst, (int) s.rows,
                     tiles, nullptr, p.part_ld};
         tiles += (int) ((s.rows + C::BR - 1) / C::BR);
@@ -657,7 +633,7 @@ void gemv_segmented(const Segment* seg, int nseg, int64_t w_cols, const void* ac
     int64_t rows = 0;
     for (int i = 0; i < nseg; ++i) {
         const Segment& s = seg[i];
-        p.tm[1 + i].w[0] = (unsigned long long) (uintptr_t) s.w;   // the row pointers ride in the unused descriptors
+        p.w[1 + i] = static_cast<const int8_t*>(s.w);   // the row pointers ride in the plain args
         if (s.row_ids != nullptr && s.scales == nullptr) {
             basalt::log::error("basalt", "i8 gemv: a row map takes the weight's own scales");
             std::exit(1);
