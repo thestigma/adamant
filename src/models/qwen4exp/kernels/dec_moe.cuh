@@ -1508,6 +1508,23 @@ __global__ void __launch_bounds__(kDmThreads) dm_vram_staged_kernel(const DmPlan
     if (dm_arrive(sync, gridDim.x, sync + 1, ng)) sync[0] = 0u;
 }
 
+template<int TG, int TD>
+int dm_vram_staged_blocks() {
+    static int known[64] = {};
+    int dev = 0;
+    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) { cudaGetLastError(); return 0; }
+    if (known[dev] == 0) {
+        int sms = 0, per = 0;
+        if (cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev) != cudaSuccess ||
+            cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per, dm_vram_staged_kernel<TG, TD>, kDmThreads, 0) != cudaSuccess) {
+            cudaGetLastError();
+            per = 0;
+        }
+        known[dev] = per > 0 ? sms * per : -1;
+    }
+    return known[dev];
+}
+
 
 // ---------------------------------------------------------------- the VRAM share as three launches, NR rows a warp
 // row_dot_multi over NR rows at once: each row's sums are row_dot_multi's (the same calls, k lane-strided, added in the

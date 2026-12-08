@@ -106,6 +106,10 @@ __device__ __forceinline__ float conv_silu(float v0, float v1, float v2, float x
     return round_as(s / (1.0f + __expf(-s)), (const In*) nullptr);
 }
 
+// Adamant: the chunk pipeline (gdn_prepare_kernel, gdn_chunk_kernel and their mbarrier staging) needs sm_90
+// mbarrier instructions; the prefill recurrence entry points below refuse on this port (the decode GDN lives in
+// gdn_window.cu, which the sm_86 build runs). The gates/conv/out-norm kernels and the host layout helpers stay.
+#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 900
 template <int G> struct PrepareShared {
     QkChunk qk;
     Control control[G];
@@ -668,6 +672,7 @@ template <class In, int HV, int DV> void launch_chunk(float* state, const float*
                                                                                                 qk, ctl, y, T);
 }
 
+#endif   // the sm_90 chunk pipeline
 }  // namespace
 
 bool gdn_prompt_supported(int state, int k_heads, int v_heads, int conv_taps) {
@@ -689,6 +694,7 @@ uint64_t gdn_work_bytes(int64_t T, int v_heads) {
 }
 
 namespace {
+#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 900
 template <class In, int HV>
 void recurrence_impl(float* state, float* history, const In* qkv, const float* conv_w, const float* gate,
                      const float* beta, const In* z, const float* gamma, float eps, void* work, __nv_bfloat16* y, uint16_t* y16,
@@ -735,6 +741,15 @@ void recurrence_impl(float* state, float* history, const In* qkv, const float* c
     }
     check("gdn_recurrence");
 }
+#else   // the sm_86/sm_89 build: the chunk pipeline's mbarrier staging has no pre-sm_90 form
+template <class In, int HV>
+void recurrence_impl(float*, float*, const In*, const float*, const float*, const float*, const In*, const float*, float,
+                     void*, __nv_bfloat16*, uint16_t*, int64_t, void*, GdnGate, float*, uint8_t*, float*, uint16_t*, float*,
+                     int8_t*, float*) {
+    basalt::log::error("basalt", "gdn_recurrence: the prompt GDN chunk pipeline needs sm_90 mbarriers (this build is sm_%d)", BASALT_CUDA_CC);
+    std::abort();
+}
+#endif
 
 }  // namespace
 
