@@ -540,11 +540,14 @@ __device__ __forceinline__ DecRecArgs seg_args(const DecRecArgs& a0, const SegRo
     return a;
 }
 
+// The SPLIT variant's declaration is host-visible (SegK::f names it on a pre-sm_90 build); its definition below
+// is compiled only by the pre-sm_90 device pass, matching what the host-generated launch resolves to.
+template<int MAXT, int NJ>
+__global__ void __launch_bounds__(S) rec_seg_split_kernel(const DecRecArgs a0, const SegRow* rows, size_t state_off,
+                                                          const SegDst* dst, size_t off_c, size_t off_hv);
+
 // rec_kernel over a segmented window: cluster row y is a window row, of which only a segment's first works, on the
-// segment's rows and state.  Both variants must be DECLARED on the host pass (SegK::f and the launchers name
-// them; a `!defined || >= 900` #else hides the split one from the host, which then rejects by_width's SegK
-// instantiation -- the value predicate DM_REC_NO_CLUSTERS is the right test: the host pass (0) and the sm_90+
-// pass compile the cluster kernel, the pre-sm_90 device pass the SPLIT one, and every pass sees both names.
+// segment's rows and state.
 #if !DM_REC_NO_CLUSTERS
 template<int MAXT, int NJ>
 __global__ void __cluster_dims__(4, 1, 1) __launch_bounds__(S) rec_seg_kernel(const DecRecArgs a0, const SegRow* rows,
@@ -871,16 +874,17 @@ static void by_width(int n_embd, int max_t, L launch) {
 }
 template<int MAXT, int NJ> struct RecK { static constexpr auto f = rec_kernel<MAXT, NJ>; };
 template<int MAXT, int NJ> struct SplitK { static constexpr auto f = rec_split_kernel<MAXT, NJ>; };
-// SegK must resolve to a kernel the CURRENT pass compiles: the host pass takes the cluster block's #if side
-// (rec_seg_kernel is declared, rec_seg_split_kernel is not), so DM_REC_NO_CLUSTERS's own value predicate is the
-// right test here -- on the host pass __CUDA_ARCH__ is 0, !DM_REC_NO_CLUSTERS is false, and SegK names the split
-// variant the sm_86 device pass compiles (the cluster variant's cubin symbol would be undefined otherwise:
-// 'invalid device function' at launch)
-#if DM_REC_NO_CLUSTERS
-template<int MAXT, int NJ> struct SegK { static constexpr auto f = rec_seg_split_kernel<MAXT, NJ>; };
+// SegK is instantiated ONLY on the host pass (the launchers live in the host section), so its predicate must be
+// the pass-independent BASALT_CUDA_CC, never DM_REC_NO_CLUSTERS (whose value differs between the host pass (0)
+// and the sm_86 device pass (1)): the host must name exactly the variant the device pass compiles into the
+// cubin, or the launch resolves to no kernel image -> 'invalid device function'.
+template<int MAXT, int NJ> struct SegK {
+#if BASALT_CUDA_CC < 90
+    static constexpr auto f = rec_seg_split_kernel<MAXT, NJ>;   // the pre-sm_90 device pass compiles this one
 #else
-template<int MAXT, int NJ> struct SegK { static constexpr auto f = rec_seg_kernel<MAXT, NJ>; };
+    static constexpr auto f = rec_seg_kernel<MAXT, NJ>;         // the sm_90+ pass compiles the cluster one
 #endif
+};
 
 void dec_gdn_rec(const DecRecArgs& a, int n_tok, void* stream) {
     const bool wide_dense = a.n_embd == 5120 && n_tok <= 32;
