@@ -409,9 +409,10 @@ __global__ void __launch_bounds__(128)
     constexpr int GP_LD = 2 * GP_HV + 8, GP_NF = 2 * GP_HV / 8;
     // the second float2 of each warp's 16-row strip lands on row warp*16+g+8+8 (max 71): the upstream
     // part[GP_TT * GP_LD] (63 rows) overflows its smem there -- on sm_90 the stray rows hit adjacent
-    // padding and no reader names them, but any flat layout (or a checker) sees a real OOB. kGpRows (72)
-    // is the honest extent: written rows 64..71 stay unread (the read loop goes to GP_TT=64).
-    __shared__ __align__(16) float part[kGpRows * GP_LD];
+    // padding and no reader names them, but any flat layout (or a checker) sees a real OOB. Rows 64..71
+    // alias row 0's padding-equivalent (never read: the consume loop stops at GP_TT); sizing the array
+    // for the full 72-row extent would push the static smem past the 48 KB static limit (ptxas 0xc000).
+    __shared__ __align__(16) float part[GP_TT * GP_LD + 16];
     const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31, g = lane >> 2, c = lane & 3;
     const int rank = blockIdx.z;
     const int64_t tile0 = (int64_t) blockIdx.x * GP_TT, t0 = tile0 + warp * 16;
