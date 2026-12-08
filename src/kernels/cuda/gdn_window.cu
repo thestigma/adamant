@@ -493,6 +493,27 @@ __device__ __forceinline__ void rec_block(const DecRecArgs& a, int T, int head, 
     }
 }
 
+// The pre-sm_90 rec_kernel/rec_tree32_kernel instantiations MUST exist in the cubin: the host pass
+// always takes the #if side of DM_REC_NO_CLUSTERS (line 205's probe-verified CUDA-13 semantics), so
+// RecK::f names the CLUSTER variants even on sm_86 -- guarded on the pass-independent
+// BASALT_CUDA_CC (the rec_seg_split_kernel rule at the SegK note) or the launch resolves to no
+// device image -> 'dec_gdn_rec: invalid device function' on the first serve load (step 9).
+#if BASALT_CUDA_CC < 90
+// The launchers' grid is mapped_heads*4 CTAs (the cluster layout: x/4 = row, x%4 = rank); without
+// cluster communication each rank takes its own quarter via the SPLIT instantiation of rec_block
+// (exactly rec_split_kernel's geometry beside us), so the four ranks never race on one head range.
+template<int MAXT, int NJ>
+__global__ void __launch_bounds__(S) rec_kernel(const DecRecArgs a, int T) {
+    __shared__ RecSmem<NJ, rec_rows(MAXT), true> sm;
+    rec_block<MAXT, NJ, true>(a, T, blockIdx.x / 4, blockIdx.x % 4, sm, nullptr);
+}
+template<int NJ>
+__global__ void __launch_bounds__(S) rec_tree32_kernel(const DecRecArgs a, int T) {
+    extern __shared__ __align__(16) unsigned char dyn_smem[];
+    auto& sm = *reinterpret_cast<RecSmem<NJ, 32, true>*>(dyn_smem);
+    rec_block<32, NJ, true>(a, T, blockIdx.x / 4, blockIdx.x % 4, sm, nullptr);
+}
+#else
 #if !DM_REC_NO_CLUSTERS
 template<int MAXT, int NJ>
 __global__ void __cluster_dims__(4, 1, 1) __launch_bounds__(S) rec_kernel(const DecRecArgs a, int T) {
@@ -508,6 +529,7 @@ __global__ void __cluster_dims__(4, 1, 1) __launch_bounds__(S) rec_tree32_kernel
     rec_block<32, NJ, false>(a, T, blockIdx.x / 4, blockIdx.x % 4, sm, &cl);
 }
 #endif  // !DM_REC_NO_CLUSTERS
+#endif  // BASALT_CUDA_CC
 
 template<int MAXT, int NJ>
 __global__ void __launch_bounds__(S) rec_split_kernel(const DecRecArgs a, int T) {
