@@ -136,6 +136,11 @@ void setup(OnCard& oc, int dev, const Case& cs, const std::vector<std::vector<ui
 }  // namespace
 
 int main() {
+#if BASALT_CUDA_CC < 89
+    // Adamant: the two-GPU windows this test builds are NVFP4, which kernel_for refuses below
+    // sm_89 (the E2M1 cvts have no sm_86 form) -- skip, like the other capability gates
+    if (true) return 77;
+#endif
     int n = 0;
     if (cudaGetDeviceCount(&n) != cudaSuccess || n < 2) {
         std::printf("two GPUs needed; skipped\n");

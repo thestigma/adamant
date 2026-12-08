@@ -793,6 +793,11 @@ void bench_call(const char* name, wg::Format fmt, int64_t rows, int64_t K, bool 
 int main(int argc, char** argv) {
     int n = 0;
     if (cudaGetDeviceCount(&n) != cudaSuccess || n == 0) return 77;
+#if BASALT_CUDA_CC < 89
+    // Adamant: every kShapes entry and the multi/row-scales/drafter arms are F8 or NVFP4, which
+    // kernel_for refuses below sm_89 (the E4M3/E2M1 cvts have no sm_86 form) -- skip, like no GPU
+    if (true) return 77;
+#endif
     if (argc > 1 && std::strcmp(argv[1], "--bench27") == 0) {
         bench_call("FP4 GDN qkv 10240x5120", wg::Format::Nvfp4, 10240, 5120, false);
         bench_call("FP4 out 5120x6144", wg::Format::Nvfp4, 5120, 6144, false);
