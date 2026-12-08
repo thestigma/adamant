@@ -182,14 +182,19 @@ __global__ void __launch_bounds__(C::NT, 1) gemm_kernel(const Args p) {
         unsigned char* wd = wt + st * C::BR * BK;
         const int8_t* asrc = p.act + (int64_t) pc.tok0 * p.ld + k;
         const int8_t* wsrc = p.w[1 + pc.si] + (int64_t) pc.row0 * p.ld + k;
-        // a last tile's rows past the matrix skip the copy: the TMA zero-filled them, and their outputs are guarded
+        // a last tile's rows past the matrix: TMA zero-fills them, and their outputs are guarded -- the skipped
+        // rows must read as zeros here too, because the split-K partials (p.part/p.sk) are summed across the
+        // k-splits for the stored rows and a garbage row a split contributed would poison the int32 total
         const int arows = min(C::BT, p.ntok - pc.tok0), wrows = min(C::BR, p.seg[pc.si].rows - pc.row0);
         for (int q = threadIdx.x; q < (C::BT + C::BR) * BKC; q += C::NT) {
             const int r = q / BKC, c = q - r * BKC;
             if (r < C::BT) {
                 if (r < arows) cp_async16(ad + sw(r, c * 16), asrc + (int64_t) r * p.ld + c * 16);
+                else *reinterpret_cast<uint4*>(ad + sw(r, c * 16)) = make_uint4(0, 0, 0, 0);
             } else if (r - C::BT < wrows) {
                 cp_async16(wd + sw(r - C::BT, c * 16), wsrc + (int64_t) (r - C::BT) * p.ld + c * 16);
+            } else {
+                *reinterpret_cast<uint4*>(wd + sw(r - C::BT, c * 16)) = make_uint4(0, 0, 0, 0);
             }
         }
     };
@@ -199,9 +204,9 @@ __global__ void __launch_bounds__(C::NT, 1) gemm_kernel(const Args p) {
     const int b_row = (lane & 7) + ((lane >> 4) << 3), b_col = ((lane >> 3) & 1) * 16;
     static_assert(C::MR % 2 == 0);
     int acc[C::MT][C::MR][4];
-    for (int u = 0; u < C::ST - 1; ++u) {   // fill the ring: stages 0..ST-2 (an empty commit keeps every thread's groups in step)
-        if (u < nst) issue(u);
-        cp_commit();
+    for (int u = 0; u < C::ST - 1; ++u) {   // fill the ring's first ST-1 slots: the ledger holds ST-1 pending groups,
+        if (u < nst) issue(u);              // so the main loop's wait_group ST-2 retires exactly stage u's (the
+        cp_commit();                        // oldest). An empty commit past nst keeps every thread's ledger in step
     }
     for (int u = 0; u < nst; ++u) {
         cp_wait<C::ST - 2>();   // this thread's pieces of stage u have landed
