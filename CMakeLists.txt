@@ -892,6 +892,13 @@ add_library(kernels STATIC src/kernels/cuda/quantize_act.cu
                         src/kernels/cuda/row_norm.cu
                         src/kernels/cuda/exl3_kernels.cu
                         src/ngram/ple_reader.cpp)
+if(BASALT_CUDA_CC LESS 89)
+  # Adamant: fp8_tma (src/kernels/cuda/fp8_gemm.cu) needs sm_90 mbarrier/.op_restrict/cluster staging, so it is
+  # excluded below sm_89 like prefill_fp4; qwen4exp prefill/layer.cpp still links fp8_a8_gemm_f32, so the host
+  # stub fails loudly (unreachable in practice: hc_fp8_loaded() is false below sm_89, so no tensor carries
+  # fp8_scales and layer.cpp's f8 branch never runs)
+  target_sources(kernels PRIVATE src/kernels/cuda/fp8_a8_gemm_stub.cpp)
+endif()
 # the dense stack's decode-window experts on tensor cores (the E2M1 codes convert with sm_120a instructions)
 add_library(kernels_tile STATIC src/kernels/cuda/moe_tile.cu src/kernels/cuda/head_topk.cu src/kernels/cuda/q8_mma.cu)
 set_target_properties(kernels_tile PROPERTIES CUDA_ARCHITECTURES ${BASALT_CUDA_ARCH_A})
@@ -2438,9 +2445,10 @@ target_link_libraries(fp8_tma PUBLIC ${_gpu_runtime_target})
 endif()   # fp8_tma (sm_89+)
 # a decode window's products against FP8 and NVFP4 matrices (the NVFP4 codes convert with sm_120a instructions)
 if(BASALT_CUDA_CC LESS 89)
-  # Adamant (sm_86): the E4M3/E2M1 cvt instructions are sm_89+, so the F8 and NVFP4 translation units are not built
-  # (kernel_for refuses those formats below sm_89; the Q8 and BF16 forms cover every Ada/Ampere window)
-  add_library(window_gemm STATIC src/kernels/cuda/window_gemm.cu)
+  # Adamant (sm_86): the E4M3/E2M1 cvt instructions (even the via_f16 fallback's cvt.rn.f16x2.e4m3x2) are sm_89+,
+  # so the F8 and NVFP4 translation units are not built -- but v0.7.1 moved the BF16/Q8 detail:: providers into
+  # window_gemm_f8.cu, so window_gemm.cu's bf16()/q8() references need a pre-sm_89 stub (see window_gemm_detail.cu)
+  add_library(window_gemm STATIC src/kernels/cuda/window_gemm.cu src/kernels/cuda/window_gemm_detail.cu)
 else()
   add_library(window_gemm STATIC src/kernels/cuda/window_gemm.cu src/kernels/cuda/window_gemm_f8.cu
                                  src/kernels/cuda/window_gemm_nvfp4.cu)
