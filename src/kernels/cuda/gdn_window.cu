@@ -540,12 +540,6 @@ __device__ __forceinline__ DecRecArgs seg_args(const DecRecArgs& a0, const SegRo
     return a;
 }
 
-// The SPLIT variant's declaration is host-visible (SegK::f names it on a pre-sm_90 build); its definition below
-// is compiled only by the pre-sm_90 device pass, matching what the host-generated launch resolves to.
-template<int MAXT, int NJ>
-__global__ void __launch_bounds__(S) rec_seg_split_kernel(const DecRecArgs a0, const SegRow* rows, size_t state_off,
-                                                          const SegDst* dst, size_t off_c, size_t off_hv);
-
 // rec_kernel over a segmented window: cluster row y is a window row, of which only a segment's first works, on the
 // segment's rows and state.
 #if !DM_REC_NO_CLUSTERS
@@ -560,9 +554,12 @@ __global__ void __cluster_dims__(4, 1, 1) __launch_bounds__(S) rec_seg_kernel(co
     rec_block<MAXT, NJ, false>(seg_args(a0, r, state_off, dst, off_c, off_hv), r.n, blockIdx.x / 4, blockIdx.x % 4, sm, &cl);
 }
 #endif
-#if DM_REC_NO_CLUSTERS
 // the pre-sm_90 route (the dec_gdn_rec_seg launcher's SegK): rec_block's SPLIT instantiation over the segment's
-// arguments, exactly like rec_split_kernel beside rec_kernel
+// arguments, exactly like rec_split_kernel beside rec_kernel.  Guarded on the pass-independent BASALT_CUDA_CC
+// (NOT DM_REC_NO_CLUSTERS, whose value differs per pass): the host pass must compile the definition into the
+// SAME anonymous namespace the launch stub references -- a body emitted only under a per-pass predicate lands
+// in a distinct _GLOBAL__N__ instance and the host reference LNK2019s.
+#if BASALT_CUDA_CC < 90
 template<int MAXT, int NJ>
 __global__ void __launch_bounds__(S) rec_seg_split_kernel(const DecRecArgs a0, const SegRow* rows, size_t state_off,
                                                           const SegDst* dst, size_t off_c, size_t off_hv) {
