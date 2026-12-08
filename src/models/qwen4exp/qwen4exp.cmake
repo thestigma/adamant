@@ -58,12 +58,9 @@ add_library(model_qwen4exp_kernels STATIC
   src/models/qwen4exp/kernels/hc8_gr.cu
   src/models/qwen4exp/kernels/hc_fp8_mix_stub.cpp
 )
-if(BASALT_CUDA_CC LESS 89)
-  # Adamant: mid_chain.cu's persistent kernel hands phases over through TMA/mbarrier (attn_chain_kernel.cuh),
-  # so it is excluded below sm_89 like prefill_fp4; the stub keeps its host surface (supported() false ->
-  # record_layer.cpp takes the separate dense_tc/dec_gdn_rec passes, the route the port has always run).
-  target_sources(model_qwen4exp_kernels PRIVATE src/models/qwen4exp/kernels/mid_chain_stub.cpp)
-endif()
+# Adamant: mid_chain.cu (the persistent GDN-middle kernel, TMA/mbarrier phase hand-off in
+# attn_chain_kernel.cuh) stays excluded below sm_89 AND above: the verify path re-derivation (step 5,
+# 518b3173's deltas) removed every mid_chain reference, so no stub is needed.
 # the 2048-wide hyper-connection read as NInfer's FP8 mix chain (FP8 block-scaled mma: needs sm_90a+ instructions)
 # Adamant: hc_fp8_mix and its fp8_tma dependency are excluded -- the block-scaled mma and griddepcontrol
 # PTX have no sm_86/sm_89 form (same carve-out as prefill_fp4); the headers stay for the templated host

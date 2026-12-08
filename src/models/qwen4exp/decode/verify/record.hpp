@@ -67,7 +67,6 @@ struct Verifier::WindowRecorder {
     const bool pdl2 = pdl && kernels::pdl2_requested();
 
     bool ple_side = false;
-    bool ple_open = false;   // the PLE side branch is forked and not joined yet
     const int32_t* pos_k = nullptr;
     const int32_t* pos_i = nullptr;
     std::vector<int64_t> gdn_idx, qsa_idx;
@@ -76,7 +75,6 @@ struct Verifier::WindowRecorder {
     kernels::GdnCommitLayers lazy_args{};
     bool lz_open = false;   // a lazy launch not joined yet
     bool ring_fork = false;   // the group's ring stream is joined in post
-    int mid_ord = 0;   // the mid chain's launches so far in this graph
     bool glue_on = false;   // post's gate/up launch plans the group's VRAM share
     bool comb_def = false;   // post left the routed experts' combine to the next layer's first read (or flush_comb)
     void flush_comb();
