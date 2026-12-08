@@ -880,7 +880,8 @@ add_library(kernels STATIC src/kernels/cuda/quantize_act.cu
                         src/kernels/cuda/iq_kernels.cu
                         src/kernels/cuda/gdn_window.cu
                         src/kernels/cuda/gdn_commit.cu
-                        src/kernels/cuda/gdn_prompt.cu   # Adamant: dense_ops.cu excluded (its gating_proj needs __cluster_dims__)
+                        src/kernels/cuda/gdn_prompt.cu
+                        src/kernels/cuda/dense_ops.cu   # Adamant: gdn_gating_proj de-clustered (global scratch + arrival counter, the hc8_gr pattern)
                         src/kernels/cuda/moe_ffn.cu
                         src/kernels/cuda/gqa_attn.cu
                         src/kernels/cuda/nvfp4_planes.cu
@@ -2467,7 +2468,8 @@ endif()
 endif()   # prefill_mxfp8 (sm_89+)
 # a prompt chunk's products against int8 planes (per-128 block scales) on the int8 tensor cores (W8A8)
 add_library(prefill_i8 STATIC src/prefill/i8_gemm.cu)
-set_target_properties(prefill_i8 PROPERTIES CUDA_ARCHITECTURES ${BASALT_CUDA_ARCH_A})
+# Adamant: the a-variant suffix is only valid for sm_90+; on the pre-sm_89 route the de-TMA i8_gemm.cu builds with the plain capability
+set_target_properties(prefill_i8 PROPERTIES CUDA_ARCHITECTURES ${BASALT_CUDA_CC})
 target_include_directories(prefill_i8 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(prefill_i8 PUBLIC core ${_gpu_runtime_target})
 if(BUILD_TESTING)

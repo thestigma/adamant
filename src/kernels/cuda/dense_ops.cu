@@ -399,11 +399,12 @@ constexpr int GP_AHEAD = 1;   // K / GP_S must be a multiple of 32 GP_AHEAD
 constexpr int GP_S = 8, GP_TT = 64;
 // In: FP32 x (two BF16 terms) or BF16 x (exact: one term); GP_HV the value heads (48 or 32)
 template <class In, int GP_HV>
-__global__ void __cluster_dims__(1, 1, GP_S) __launch_bounds__(128)
+__global__ void __launch_bounds__(128)
     gdn_gating_proj_kernel(const In* __restrict__ x, const uint16_t* __restrict__ w, const float* __restrict__ dt,
                            const float* __restrict__ ssm_a, float* __restrict__ gate, float* __restrict__ beta, int64_t T,
-                           int64_t K) {
-    namespace cg = cooperative_groups;
+                           int64_t K, float* __restrict__ scratch, unsigned* __restrict__ epoch) {
+    // Adamant: the cluster split-K (map_shared_rank) is sm_90+; the parts ride global scratch with a per-tile
+    // arrival counter (the hc8_gr cta_signal pattern), so a plain grid covers sm_86/sm_89
     constexpr int GP_LD = 2 * GP_HV + 8, GP_NF = 2 * GP_HV / 8;
     __shared__ __align__(16) float part[GP_TT * GP_LD];
     const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31, g = lane >> 2, c = lane & 3;
@@ -487,23 +488,30 @@ __global__ void __cluster_dims__(1, 1, GP_S) __launch_bounds__(128)
         *reinterpret_cast<float2*>(part + (warp * 16 + g) * GP_LD + 8 * j + 2 * c) = make_float2(acc[j][0], acc[j][1]);
         *reinterpret_cast<float2*>(part + (warp * 16 + g + 8) * GP_LD + 8 * j + 2 * c) = make_float2(acc[j][2], acc[j][3]);
     }
-    cg::cluster_group cluster = cg::this_cluster();
-    cluster.sync();
-    const float* remote[GP_S];
-#pragma unroll
-    for (int q = 0; q < GP_S; ++q) remote[q] = cluster.map_shared_rank(part, q);
+    // publish this rank's rows, then every rank's arrival on the tile's counter; the read waits for all GP_S
+    const int64_t base = (int64_t) blockIdx.x * GP_S * GP_TT * GP_LD + (int64_t) rank * GP_TT * GP_LD;
+    for (int r = tid; r < GP_TT; r += 128)
+        for (int j = 0; j < GP_LD; ++j) scratch[base + (int64_t) r * GP_LD + j] = part[r * GP_LD + j];
+    __threadfence();
+    __shared__ unsigned done;
+    if (tid == 0) done = atomicAdd(&epoch[blockIdx.x], 1u) + 1u;
+    __syncthreads();
+    while (done < (unsigned) GP_S) { __nanosleep(32); if (tid == 0) done = atomicAdd(&epoch[blockIdx.x], 0u); }
+    __syncthreads();
     for (int idx = tid; idx < (GP_TT / GP_S) * GP_HV; idx += 128) {
         const int tl = rank * (GP_TT / GP_S) + idx / GP_HV, h = idx % GP_HV;
         float a = 0.f, b = 0.f;
 #pragma unroll
-        for (int q = 0; q < GP_S; ++q) { a += remote[q][tl * GP_LD + h]; b += remote[q][tl * GP_LD + GP_HV + h]; }
+        for (int q = 0; q < GP_S; ++q) {
+            const float* remote = scratch + (int64_t) blockIdx.x * GP_S * GP_TT * GP_LD + (int64_t) q * GP_TT * GP_LD;
+            a += __ldcg(remote + tl * GP_LD + h); b += __ldcg(remote + tl * GP_LD + GP_HV + h);
+        }
         const int64_t t = tile0 + tl;
         if (t >= T) continue;
         const float v = a + dt[h];
         gate[t * GP_HV + h] = (v > 20.0f ? v : log1pf(__expf(v))) * ssm_a[h];
         beta[t * GP_HV + h] = 1.0f / (1.0f + __expf(-b));
     }
-    cluster.sync();   // no block leaves while another still reads its partial sums
 }
 
 // Block (row t, head j): j < n_head a query head, else a key/value head; one thread per head dim.
@@ -1044,8 +1052,22 @@ void gdn_gating_proj(const float* x, const uint16_t* w_ab, const float* dt, cons
         std::exit(1);
     }
     const dim3 grid((unsigned) ((T + GP_TT - 1) / GP_TT), 1, GP_S);
-    if (HV == 32) gdn_gating_proj_kernel<float, 32><<<grid, 128, 0, (cudaStream_t) stream>>>(x, w_ab, dt, ssm_a, gate, beta, T, K);
-    else gdn_gating_proj_kernel<float, 48><<<grid, 128, 0, (cudaStream_t) stream>>>(x, w_ab, dt, ssm_a, gate, beta, T, K);
+    // the per-tile part rows + a monotonic arrival counter per tile block (never reset: each launch's gridDim.x
+    // entries start from the previous launch's GP_S and climb again -- the wait is `>= GP_S` on THIS launch's count,
+    // so the counters must be zeroed per launch; a small device memset covers gridDim.x entries)
+    const int64_t tiles = grid.x;
+    float* scratch = nullptr;
+    unsigned* epoch = nullptr;
+    if (cudaMalloc(&scratch, (size_t) tiles * GP_S * GP_TT * (2 * HV + 8) * sizeof(float)) != cudaSuccess ||
+        cudaMalloc(&epoch, (size_t) tiles * sizeof(unsigned)) != cudaSuccess ||
+        cudaMemsetAsync(epoch, 0, (size_t) tiles * sizeof(unsigned), (cudaStream_t) stream) != cudaSuccess) {
+        basalt::log::error("basalt", "gdn_gating_proj: scratch allocation failed");
+        if (scratch) cudaFree(scratch);
+        if (epoch) cudaFree(epoch);
+        std::exit(1);   // the original's contract: a failed load is fatal, like the HV/K guard above
+    }
+    if (HV == 32) gdn_gating_proj_kernel<float, 32><<<grid, 128, 0, (cudaStream_t) stream>>>(x, w_ab, dt, ssm_a, gate, beta, T, K, scratch, epoch);
+    else gdn_gating_proj_kernel<float, 48><<<grid, 128, 0, (cudaStream_t) stream>>>(x, w_ab, dt, ssm_a, gate, beta, T, K, scratch, epoch);
     check("gdn_gating_proj");
 }
 void gdn_gating_proj(const uint16_t* x, const uint16_t* w_ab, const float* dt, const float* ssm_a, float* gate, float* beta,
@@ -1057,8 +1079,19 @@ void gdn_gating_proj(const uint16_t* x, const uint16_t* w_ab, const float* dt, c
     }
     const dim3 grid((unsigned) ((T + GP_TT - 1) / GP_TT), 1, GP_S);
     const auto* xb = reinterpret_cast<const __nv_bfloat16*>(x);
-    if (HV == 32) gdn_gating_proj_kernel<__nv_bfloat16, 32><<<grid, 128, 0, (cudaStream_t) stream>>>(xb, w_ab, dt, ssm_a, gate, beta, T, K);
-    else gdn_gating_proj_kernel<__nv_bfloat16, 48><<<grid, 128, 0, (cudaStream_t) stream>>>(xb, w_ab, dt, ssm_a, gate, beta, T, K);
+    const int64_t tiles = grid.x;
+    float* scratch = nullptr;
+    unsigned* epoch = nullptr;
+    if (cudaMalloc(&scratch, (size_t) tiles * GP_S * GP_TT * (2 * HV + 8) * sizeof(float)) != cudaSuccess ||
+        cudaMalloc(&epoch, (size_t) tiles * sizeof(unsigned)) != cudaSuccess ||
+        cudaMemsetAsync(epoch, 0, (size_t) tiles * sizeof(unsigned), (cudaStream_t) stream) != cudaSuccess) {
+        basalt::log::error("basalt", "gdn_gating_proj: scratch allocation failed");
+        if (scratch) cudaFree(scratch);
+        if (epoch) cudaFree(epoch);
+        std::exit(1);
+    }
+    if (HV == 32) gdn_gating_proj_kernel<__nv_bfloat16, 32><<<grid, 128, 0, (cudaStream_t) stream>>>(xb, w_ab, dt, ssm_a, gate, beta, T, K, scratch, epoch);
+    else gdn_gating_proj_kernel<__nv_bfloat16, 48><<<grid, 128, 0, (cudaStream_t) stream>>>(xb, w_ab, dt, ssm_a, gate, beta, T, K, scratch, epoch);
     check("gdn_gating_proj");
 }
 
