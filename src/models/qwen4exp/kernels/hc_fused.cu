@@ -225,7 +225,6 @@ __device__ __forceinline__ void prefetch_l2(const void* p, size_t bytes) {
     const char* c = (const char*) p;
     for (size_t o = 0; o < bytes; o += 128) asm volatile("prefetch.global.L2 [%0];" ::"l"(c + o) : "memory");
 }
-}
 // DBG: the bench's phase times (a separate instantiation of the kernel); otherwise no code at all
 template <bool DBG>
 __device__ __forceinline__ void stamp(unsigned long long* dbg, int b, int i, int tid) {
@@ -1876,7 +1875,8 @@ void hc_fused_set_debug(unsigned long long* dbg) {
 
 #ifdef HC_FUSED_VARIANT   // another width's build keeps its copies of these to itself
 namespace {
-#endif#ifdef HC_FUSED_VARIANT
+#endif
+#ifdef HC_FUSED_VARIANT
 }  // namespace
 #endif
 
