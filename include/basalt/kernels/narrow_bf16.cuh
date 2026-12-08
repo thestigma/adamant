@@ -10,7 +10,7 @@
 #include <cuda_runtime.h>
 
 #if defined(__CUDACC_VER_MAJOR__) && \
-    (__CUDACC_VER_MAJOR__ > 13 || (__CUDACC_VER_MAJOR__ == 13 && __CUDACC_VER_MINOR__ >= 2))
+    (__CUDACC_VER_MAJOR__ > 13 || (__CUDACC_VER_MAJOR__ == 13 && __CUDACC_VER_MINOR__ >= 2)  /* Adamant: 13.0 < 13.2 -> the via_f16 fallback */)
 #define BASALT_CVT_BF16X2_NARROW 1
 #else
 #define BASALT_CVT_BF16X2_NARROW 0

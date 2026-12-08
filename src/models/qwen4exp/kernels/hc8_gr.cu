@@ -51,6 +51,8 @@ struct Hc8Gr {
     int t_base;   // the launch's first token; tile z takes tokens t_base + z * TT ..
     bool apply;
     float eps;
+    float* part;        // [z][grp][MAX_HC + 1][TT]: the streams' partials (the cluster's shared memory, in global)
+    unsigned int* done;  // [z][grp]: the rows' monotonic arrival counters (never reset; each launch spins to the next multiple of gridDim.x)
 };
 
 __device__ __forceinline__ float s8(uint32_t w, int j) { return (float) (int) (int8_t) (w >> (8 * j)); }
@@ -96,8 +98,9 @@ __device__ void hc8_down(const Hc8Gr& p, int c, int grp) {
     namespace cg = cooperative_groups;
     constexpr int NW = DOWN_THREADS / 32;
     __shared__ float red[NW][DOWN_ROWS + 1][TT];   // the rows' dot products, then the sum of squares
-    __shared__ float part[DOWN_ROWS + 1][TT];
-    cg::cluster_group cl = cg::this_cluster();
+    float* const part = p.part + ((size_t) (p.t_base / TT) * gridDim.y + grp) * ((MAX_HC + 1) * TT) + c * TT;
+    // part[0 .. DOWN_ROWS * TT - 1] this CTA's rows' dot products, part[DOWN_ROWS * TT + t] its stream's sum of
+    // squares; the peers read the same layout through p.part (the cluster's shared memory, in global).
     const int D = p.n * p.hc, nrows = p.lr + p.ninj, ns = p.n / 4;
     const int8_t* q[DOWN_ROWS];
     const uint16_t* s[DOWN_ROWS];
@@ -169,17 +172,30 @@ __device__ void hc8_down(const Hc8Gr& p, int c, int grp) {
         const int r = threadIdx.x / TT, t = threadIdx.x % TT;
         float v = 0.0f;
         for (int w = 0; w < NW; ++w) v += red[w][r][t];
-        part[r][t] = v;
+        part[r * TT + t] = v;
     }
-    cl.sync();
+    // the cluster's sync becomes the row's arrival counter: every CTA of the grid's row (z, grp) has published its
+    // part[] slice (the __threadfence orders the stores); the spin sees the peers' writes (__ldcg bypasses L1).
+    // The counter is monotonic (no reset pass): this launch's row waits for the next multiple of gridDim.x.
+    const int row = p.t_base / TT * (int) gridDim.y + grp;
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        // the ceiling is this CTA's own arrival epoch: the last counter value still below gridDim.x, rounded up.
+        // Read BEFORE the add so a late arrival can never compute a ceiling above its own arrival (deadlock).
+        const unsigned target = ((__ldcg(&p.done[row]) / gridDim.x) + 1u) * gridDim.x;
+        __threadfence();
+        atomicAdd(&p.done[row], 1u);
+        while (__ldcg(&p.done[row]) < target) __nanosleep(64);
+    }
+    __syncthreads();
     for (int i = threadIdx.x; i < DOWN_ROWS * TT; i += DOWN_THREADS) {
         const int r = i / TT, t = i % TT, k = grp * DOWN_ROWS + r;
         if (r % MAX_HC != c || k >= nrows) continue;
         float v = 0.0f;
-        for (int cc = 0; cc < p.hc; ++cc) {
-            const float* rp = cl.map_shared_rank(&part[0][0], cc);
-            v = fmaf(rsqrtf(rp[DOWN_ROWS * TT + t] / (float) p.n + p.eps), rp[r * TT + t], v);
-        }
+        const float* rp = p.part + ((size_t) (p.t_base / TT) * gridDim.y + grp) * ((MAX_HC + 1) * TT);
+        for (int cc = 0; cc < p.hc; ++cc)
+            v = fmaf(rsqrtf(rp[cc * (MAX_HC + 1) * TT + DOWN_ROWS * TT + t] / (float) p.n + p.eps),
+                     rp[cc * (MAX_HC + 1) * TT + r * TT + t], v);
         if (k < p.lr) {
             const float x = v / (float) p.hc;
             p.lo[t0 + t][k] = x / (1.0f + expf(-x));
@@ -188,11 +204,12 @@ __device__ void hc8_down(const Hc8Gr& p, int c, int grp) {
         }
     }
     if (grp == 0 && c < p.hc && threadIdx.x < TT)
-        p.rs[t0 + threadIdx.x][c] = rsqrtf(part[DOWN_ROWS][threadIdx.x] / (float) p.n + p.eps);
-    cl.sync();   // the other CTAs have read this one's partials
+        p.rs[t0 + threadIdx.x][c] = rsqrtf(part[DOWN_ROWS * TT + threadIdx.x] / (float) p.n + p.eps);
+    __syncthreads();   // every warp of this CTA has finished reading the peers' slices before the row's part[]
+    // slice is overwritten by the next launch (the next launch's producers wait on the same counter's ceiling)
 }
 template <int TT>
-__global__ void __cluster_dims__(MAX_HC, 1, 1) __launch_bounds__(DOWN_THREADS) hc8_down_kernel(Hc8Gr p) {
+__global__ void __launch_bounds__(DOWN_THREADS) hc8_down_kernel(Hc8Gr p) {
     hc8_down<TT>(p, blockIdx.x, blockIdx.y);
 }
 
@@ -350,6 +367,26 @@ bool hc8_gr_read_multi(const FusedGrArgs* a, int n_tok, int64_t n_embd, int64_t 
     p.apply = a[0].apply; p.eps = a[0].eps;
     cudaStream_t st = (cudaStream_t) stream;
     const unsigned rows = (unsigned) ((p.lr + p.ninj + DOWN_ROWS - 1) / DOWN_ROWS);
+    // the down kernel's cross-CTA partials (the cluster's shared memory, in global) and the rows' arrival counters,
+    // for tiles z = 0 .. MT/TILE and rows grp < (MAX_LR + MAX_HC) / DOWN_ROWS + 1; the counters are zero on first
+    // touch (static), the monotonic epoch spin never needs them reset
+    static float* s_part = nullptr;
+    static unsigned int* s_done = nullptr;
+    static unsigned s_rows = 0;
+    const unsigned zmax = (unsigned) (MT / TILE);
+    const unsigned want_rows = (zmax + 1) * rows;
+    if (s_part == nullptr || s_rows < want_rows) {
+        if (s_part) { cudaFree(s_part); cudaFree(s_done); }
+        const size_t bytes = (size_t) (zmax + 1) * rows * (MAX_HC + 1) * TILE * sizeof(float);
+        if (cudaMalloc(&s_part, bytes) != cudaSuccess ||
+            cudaMalloc(&s_done, (size_t) (zmax + 1) * rows * sizeof(unsigned int)) != cudaSuccess ||
+            cudaMemset(s_done, 0, (size_t) (zmax + 1) * rows * sizeof(unsigned int)) != cudaSuccess) {
+            basalt::log::error("basalt", "hc8_gr_read: the partial scratch allocation failed");
+            std::exit(1);
+        }
+        s_rows = want_rows;
+    }
+    p.part = s_part; p.done = s_done;
     const unsigned cols = (unsigned) ((n_embd + UP_THREADS / 32 - 1) / (UP_THREADS / 32));
     // whole tiles of 8 tokens side by side in one launch pair, then the rest: every token's values are the same
     // operations whatever its tile or the window's width

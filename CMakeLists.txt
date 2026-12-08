@@ -2417,8 +2417,14 @@ set_target_properties(fp8_tma PROPERTIES CUDA_ARCHITECTURES ${BASALT_CUDA_ARCH_A
 target_include_directories(fp8_tma PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(fp8_tma PUBLIC ${_gpu_runtime_target})
 # a decode window's products against FP8 and NVFP4 matrices (the NVFP4 codes convert with sm_120a instructions)
-add_library(window_gemm STATIC src/kernels/cuda/window_gemm.cu src/kernels/cuda/window_gemm_f8.cu
-                               src/kernels/cuda/window_gemm_nvfp4.cu)
+if(BASALT_CUDA_CC LESS 89)
+  # Adamant (sm_86): the E4M3/E2M1 cvt instructions are sm_89+, so the F8 and NVFP4 translation units are not built
+  # (kernel_for refuses those formats below sm_89; the Q8 and BF16 forms cover every Ada/Ampere window)
+  add_library(window_gemm STATIC src/kernels/cuda/window_gemm.cu)
+else()
+  add_library(window_gemm STATIC src/kernels/cuda/window_gemm.cu src/kernels/cuda/window_gemm_f8.cu
+                                 src/kernels/cuda/window_gemm_nvfp4.cu)
+endif()
 set_target_properties(window_gemm PROPERTIES CUDA_ARCHITECTURES ${BASALT_CUDA_ARCH_A})
 target_include_directories(window_gemm PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(window_gemm PUBLIC core ${_gpu_runtime_target})

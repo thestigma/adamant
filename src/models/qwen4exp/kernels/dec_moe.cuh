@@ -1647,25 +1647,6 @@ __global__ void __launch_bounds__(256) dm_gu_kernel(const DmPlan* __restrict__ p
     }
 }
 
-#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 900  // the TMA kernel exists on this build
-template<int TG, int TD>
-int dm_vram_tma_blocks() {
-    static int known[64] = {};
-    int dev = 0;
-    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) { cudaGetLastError(); return 0; }
-    if (known[dev] == 0) {
-        int sms = 0, per = 0;
-        if (cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev) != cudaSuccess ||
-            cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per, dm_vram_tma_kernel<TG, TD>, kDmThreads, 0) != cudaSuccess) {
-            cudaGetLastError();
-            per = 0;
-        }
-        known[dev] = per > 0 ? sms * per : -1;
-    }
-    return known[dev];
-}
-#endif  // the TMA kernel exists on this build
-
 template<int TG, int TD>
 int dm_vram_blocks() {
     static int known[64] = {};

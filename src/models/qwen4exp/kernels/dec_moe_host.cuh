@@ -459,7 +459,7 @@ void dec_moe_vram(const NativeExpertLayout& L, const DmPlan* plan, const void* x
         }
         check("dec_moe_vram");
         return;
-    if (kind == 1) { basalt::log::error("basalt", "dec_moe_vram: the TMA path is not built for this device"); std::exit(1); }
+    }
     switch (L.gu_type * 100 + L.d_type) {
 #define DM_V(TG, TD) case TG * 100 + TD: \
         blocks = dm_vram_blocks<TG, TD>(); \

@@ -4,7 +4,7 @@
 // same way.  The router part reproduces kernels built WITH fast math (the MMVF GEMV and the native top-10): those
 // operations are spelled out as the flush-to-zero PTX instructions that build emits.
 #include "basalt/core/device_copy.hpp"
-#include "basalt/core/diag.hpp"
+#include "basalt/core/diag.hpp"
 #include "basalt/cuda_target.hpp"
 #include "basalt/models/qwen4exp/kernels/hc_fused.hpp"
 #include "basalt/models/qwen4exp/kernels/hc_fp8_mix.hpp"
@@ -209,17 +209,17 @@ __device__ __forceinline__ void cp_async16(void* dst, const void* src) {
 }
 __device__ __forceinline__ void cp_commit() { asm volatile("cp.async.commit_group;" ::: "memory"); }
 // This thread's copies have landed; that they are visible to the rest of the CTA or warp is the caller's barrier.
-__device__ __forceinline__ void cp_wait0() { asm volatile("cp.async.wait_group 0;" ::: "memory"); }
-// A byte range as 16-byte cp.async pieces (plus the <16-byte tail as 4-byte ones); every thread takes its share.
-__device__ __forceinline__ void stage_bytes(char* dst, const void* src, int bytes, int tid, int nthr) {
-    const int units = bytes >> 4;
-    for (int q = tid; q < units; q += nthr)
-        asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\n"
-                     ::"r"(smem_u32(dst + 16 * q)), "l"((const uint8_t*) src + 16 * q) : "memory");
-    if (tid < ((bytes & 15) >> 2))
-        asm volatile("cp.async.ca.shared.global [%0], [%1], 4;\n"
-                     ::"r"(smem_u32(dst + 16 * units + 4 * tid)), "l"((const uint8_t*) src + 16 * units + 4 * tid)
-                     : "memory");
+__device__ __forceinline__ void cp_wait0() { asm volatile("cp.async.wait_group 0;" ::: "memory"); }
+// A byte range as 16-byte cp.async pieces (plus the <16-byte tail as 4-byte ones); every thread takes its share.
+__device__ __forceinline__ void stage_bytes(char* dst, const void* src, int bytes, int tid, int nthr) {
+    const int units = bytes >> 4;
+    for (int q = tid; q < units; q += nthr)
+        asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\n"
+                     ::"r"(smem_u32(dst + 16 * q)), "l"((const uint8_t*) src + 16 * q) : "memory");
+    if (tid < ((bytes & 15) >> 2))
+        asm volatile("cp.async.ca.shared.global [%0], [%1], 4;\n"
+                     ::"r"(smem_u32(dst + 16 * units + 4 * tid)), "l"((const uint8_t*) src + 16 * units + 4 * tid)
+                     : "memory");
 }
 // L2 prefetches of a byte range: no data moves to the SM.
 __device__ __forceinline__ void prefetch_l2(const void* p, size_t bytes) {
@@ -1877,7 +1877,8 @@ void hc_fused_set_debug(unsigned long long* dbg) {
 
 #ifdef HC_FUSED_VARIANT   // another width's build keeps its copies of these to itself
 namespace {
-#endif#ifdef HC_FUSED_VARIANT
+#endif
+#ifdef HC_FUSED_VARIANT
 }  // namespace
 #endif
 

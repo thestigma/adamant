@@ -264,6 +264,12 @@ int f8_warps(const Call& c) {
 
 const Kernel& kernel_for(const Call& c, int nt) {
     const bool swiglu = c.epi == Epilogue::SwiGLU;
+#if BASALT_CUDA_CC < 89
+    // Adamant (sm_86): the E4M3/E2M1 cvt instructions are sm_89+, so the F8 and NVFP4 kernels are not built and
+    // their formats refuse at the call (the Q8 and BF16 forms cover every window an Ada/Ampere build runs)
+    if (c.fmt == Format::F8) refuse("an F8 window on a pre-sm_89 build", c);
+    if (c.fmt == Format::Nvfp4) refuse("an NVFP4 window on a pre-sm_89 build", c);
+#endif
     if (c.fmt != Format::Nvfp4 && swiglu) refuse("an FP8 or BF16 SwiGLU pair", c);
     if (c.fmt == Format::F8) return detail::f8(f8_warps(c), nt);
     if (c.fmt == Format::Bf16) return detail::bf16(nt);
@@ -274,6 +280,9 @@ const Kernel& kernel_for(const Call& c, int nt) {
 }  // namespace
 
 int k_chunk(Format f) {
+#if BASALT_CUDA_CC < 89
+    if (f == Format::F8 || f == Format::Nvfp4) return 256;   // never asked: kernel_for refuses these formats below sm_89
+#endif
     if (f == Format::F8) return detail::f8(2, 1).ch;   // the fewest warps, the narrowest K an F8 call can take
     Call c{};
     c.fmt = f;
