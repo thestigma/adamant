@@ -432,7 +432,6 @@ int cache_size(Context& context) {
 
     context.peer_prompt_bytes = peer_prompt_bytes;
     context.xcache = &xcache;
-    context.kv_tail_slots = &kv_tail_slots;
     return cache_fill(context);
 }
 

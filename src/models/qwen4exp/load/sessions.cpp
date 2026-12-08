@@ -252,7 +252,7 @@ int sessions(Context& context) {
                 return 1;
             }
             basalt::log::info("basalt generate", "PLE on, table %llu rows of %s",
-                         (unsigned long long) ple_table.rows(), o.model.c_str());
+                         (unsigned long long) ple_table.rows(), (o.ple_gguf.empty() ? o.model : o.ple_gguf).c_str());
         }
     }
     for (size_t i = 0; i < stages.size(); ++i) {
@@ -408,6 +408,12 @@ int sessions(Context& context) {
                          (long long) slot_cap[0], (double) (per_slot * (uint64_t) o.batch) / 1073741824.0,
                          (double) kept / 1073741824.0);
         }
+    }
+
+    // --read-beside runs a prompt read beside the slots' windows: with no slots there is nothing to run it beside
+    if (o.read_beside && o.batch < 2) {
+        basalt::log::warn("basalt generate", "--read-beside is off: it needs --serve and --batch 2 or more");
+        o.read_beside = false;
     }
 
     // the drafter's K/V is elastic like the sessions' (MtpDrafter::load keeps it whole with a K/V per batch slot)

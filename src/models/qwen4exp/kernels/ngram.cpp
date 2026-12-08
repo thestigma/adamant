@@ -4,6 +4,7 @@
 #include "basalt/models/qwen4exp/kernels/ngram.hpp"
 #include "basalt/artifact/gguf_reader.hpp"
 #include "basalt/artifact/dequant.hpp"
+#include "basalt/kernels/bf16_bits.hpp"
 #include "basalt/kernels/cpu/exl3_cpu.hpp"
 #include "basalt/kernels/f16_bits.hpp"
 #include "basalt/ngram/ple_reader.hpp"
@@ -120,6 +121,13 @@ void iq4nl_dequant_row(const uint8_t* row, float* out160, int hd) {
             out160[b * 32 + j] = d * (float) kIq4Nl[qs[j] & 0x0F];
             out160[b * 32 + j + 16] = d * (float) kIq4Nl[qs[j] >> 4];
         }
+    }
+}
+
+void bf16_dequant_row(const uint8_t* row, float* out160) {
+    for (int j = 0; j < PLE_HEAD_DIM; ++j) {
+        const uint16_t bits = (uint16_t) ((uint16_t) row[2 * j] | ((uint16_t) row[2 * j + 1] << 8));
+        out160[j] = f32_from_bf16(bits);
     }
 }
 

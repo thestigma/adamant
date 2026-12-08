@@ -242,14 +242,15 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
     basalt::core::layer_set_shared_early(true);
     {
         // the source tensors hold the PLE table (a pack without per-layer embeddings has neither it nor the layer's weights)
+        const std::string ple_src = o.ple_gguf.empty() ? o.model : o.ple_gguf;
         try {
-            const basalt::GgufModel model(o.native_shards);
+            const basalt::GgufModel model(o.ple_gguf.empty() ? o.native_shards : std::vector<std::string>{ple_src});
             if (model.find("per_layer_token_embd.weight") == nullptr && model.find("blk.1.ple_key.weight") != nullptr) {
-                basalt::log::error("basalt generate", "%s has no per_layer_token_embd.weight", o.model.c_str());
+                basalt::log::error("basalt generate", "%s has no per_layer_token_embd.weight", ple_src.c_str());
                 return 2;
             }
         } catch (const std::exception& e) {
-            basalt::log::error("basalt generate", "%s: %s", o.model.c_str(), e.what());
+            basalt::log::error("basalt generate", "%s: %s", ple_src.c_str(), e.what());
             return 2;
         }
     }
@@ -370,6 +371,7 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
         std::string how;
         const double bw = link_gbps(o.reproducible, &how);
         main_link_gbps = bw;
+        o.pcie_probe_gbps = bw;
         if (bw > 0.0) {
             o.pcie_frac = pcie_frac_for_gbps(bw, base);
             basalt::log::info("basalt generate", "PCIe probe: %.1f GB/s host->device (%s) -> pcie_frac %.2f "
