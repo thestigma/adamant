@@ -1392,49 +1392,34 @@ __global__ void __launch_bounds__(kDmThreads) dm_vram_kernel(const DmPlan* __res
     if (dm_arrive(sync, gridDim.x, sync + 1, ng)) sync[0] = 0u;
 }
 
-// ---------------------------------------------------------------- the VRAM share through the copy engine (TMA)
-// Each block walks its work items (b, b + nb, ...: gate/up items of 8 rows, then down items of 32 rows) with every
-// item's weight rows brought into shared memory by a bulk copy issued kTmaStages - 1 items ahead, so a block keeps
-// several items in flight whatever its warps are doing; the rows are then read from shared memory by the same row
-// dots (the same bits).  A down item waits for its group's gate/up items (counters, as dm_experts).
-constexpr int kTmaStages = 3;
-constexpr int kTmaStage = 11776;          // bytes: the largest item (32 IQ4_NL down rows, 8 IQ4_XS gate/up rows)
-// The TMA bulk-copy pipeline (mbarrier + cp.async.bulk + the cluster fence) needs sm_90: a build for an
-// older peer card compiles none of it, and the host side must not choose kind 1 there (the plain kernel
-// path below covers the same formats).
-#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 900
-constexpr int kTmaGuRows = 8, kTmaDownRows = 32;
+// ---------------------------------------------------------------- the VRAM share through shared-memory staging
+// Each block walks gate/up items, then down items. Cooperative copies stage the weight rows;
+// the row dots and their accumulation order are unchanged.
+constexpr int kStageStages = 3;
+constexpr int kStageStage = 11776;          // bytes: the largest item (32 IQ4_NL down rows, 8 IQ4_XS gate/up rows)
+constexpr int kStageGuRows = 8, kStageDownRows = 32;
 
-struct DmTmaShared {
-    alignas(128) uint8_t stage[kTmaStages][kTmaStage];
-    alignas(8) unsigned long long bar[kTmaStages];
+struct DmStageShared {
+    alignas(128) uint8_t stage[kStageStages][kStageStage];
     alignas(16) block_q8_1 hq[kDmMaxEnt * 20];
-    alignas(16) float out[kDmMaxEnt * kTmaDownRows];
+    alignas(16) float out[kDmMaxEnt * kStageDownRows];
     int32_t start[kDmCap + 1], tok[kDmCap], dst[kDmCap];
     unsigned long long gptr[kDmCap];
 };
 
 __device__ __forceinline__ uint32_t dm_smem(const void* p) { return (uint32_t) __cvta_generic_to_shared(p); }
-__device__ __forceinline__ void dm_bulk(void* dst, const void* src, uint32_t bytes, unsigned long long* bar) {
-    asm volatile("mbarrier.arrive.expect_tx.shared::cta.b64 _, [%0], %1;" :: "r"(dm_smem(bar)), "r"(bytes) : "memory");
-    asm volatile("cp.async.bulk.shared::cta.global.mbarrier::complete_tx::bytes [%0], [%1], %2, [%3];"
-                 :: "r"(dm_smem(dst)), "l"(src), "r"(bytes), "r"(dm_smem(bar)) : "memory");
-}
-__device__ __forceinline__ void dm_bar_wait(unsigned long long* bar, uint32_t parity) {
-    uint32_t ok = 0;
-    while (!ok)
-        asm volatile("{ .reg .pred p; mbarrier.try_wait.parity.shared::cta.b64 p, [%1], %2; selp.u32 %0, 1, 0, p; }"
-                     : "=r"(ok) : "r"(dm_smem(bar)), "r"(parity) : "memory");
+__device__ __forceinline__ void dm_stage_copy(void* dst, const void* src, uint32_t bytes) {
+    for (uint32_t offset = threadIdx.x * 16; offset < bytes; offset += kDmThreads * 16)
+        asm volatile("cp.async.cg.shared.global [%0], [%1], 16;"
+                     :: "r"(dm_smem((uint8_t*) dst + offset)), "l"((const uint8_t*) src + offset) : "memory");
 }
 
-// sm's groups (ng, start, gptr, tok, dst set) through the bulk-copy pipeline: block b of nb takes items b, b + nb, ...
-// (gate/up items of 8 rows, then down items of 32 rows); `base` counts the block's earlier items on these barriers
-// (their phases).  Returns the items it took.
+// Block b of nb takes staged items b, b + nb, ...; returns the number of items it took.
 template<int TG, int TD>
-__device__ int dm_experts_tma(DmTmaShared& sm, int ng, const block_q8_1* __restrict__ xq, const NativeExpertLayout& L,
+__device__ int dm_experts_staged(DmStageShared& sm, int ng, const block_q8_1* __restrict__ xq, const NativeExpertLayout& L,
                               float* gate, float* up, float* out, unsigned int* done, int b, int nb, int base) {
     const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31;
-    const int nga = (int) (2 * L.n_ff / kTmaGuRows), ndn = (int) (L.n_embd / kTmaDownRows);
+    const int nga = (int) (2 * L.n_ff / kStageGuRows), ndn = (int) (L.n_embd / kStageDownRows);
     const int na = ng * nga, total = na + ng * ndn;
     auto issue = [&](int k) {
         const int it = b + k * nb;
@@ -1443,35 +1428,32 @@ __device__ int dm_experts_tma(DmTmaShared& sm, int ng, const block_q8_1* __restr
         uint32_t bytes;
         if (it < na) {
             const int g = it / nga, c = it - g * nga;
-            bytes = (uint32_t) (kTmaGuRows * L.gu_row);
+            bytes = (uint32_t) (kStageGuRows * L.gu_row);
             src = (const uint8_t*) sm.gptr[g] + (size_t) c * bytes;
         } else {
             const int j = it - na, g = j / ndn, c = j - g * ndn;
-            bytes = (uint32_t) (kTmaDownRows * L.d_row);
+            bytes = (uint32_t) (kStageDownRows * L.d_row);
             src = (const uint8_t*) sm.gptr[g] + L.down_off + (size_t) c * bytes;
         }
-        const int st = (base + k) % kTmaStages;
-        dm_bulk(sm.stage[st], src, bytes, &sm.bar[st]);
+        const int st = (base + k) % kStageStages;
+        dm_stage_copy(sm.stage[st], src, bytes);
     };
     __syncthreads();                             // the stages' earlier contents are consumed
-    if (tid == 0)
-        for (int k = 0; k < kTmaStages - 1; ++k) issue(k);
+    for (int k = 0; k < kStageStages - 1; ++k) issue(k);
+    asm volatile("cp.async.commit_group;" ::: "memory");
     int g_staged = -1, k = 0;
     for (; b + k * nb < total; ++k) {
         const int it = b + k * nb;
         if (k > 0) __syncthreads();              // stage (k - 1) is consumed: refill it
-        if (tid == 0) {
-            // the warps read the stage with generic loads; the refill is an async-proxy write
-            asm volatile("fence.proxy.async.shared::cta;" ::: "memory");
-            issue(k + kTmaStages - 1);
-        }
-        const int st = (base + k) % kTmaStages;
-        const uint32_t parity = (uint32_t) (((base + k) / kTmaStages) & 1);
+        issue(k + kStageStages - 1);
+        asm volatile("cp.async.commit_group;" ::: "memory");
+        asm volatile("cp.async.wait_all;" ::: "memory");
+        __syncthreads();
+        const int st = (base + k) % kStageStages;
         const uint8_t* rows = sm.stage[st];
         if (it < na) {
             const int g = it / nga, c = it - g * nga;
-            dm_bar_wait(&sm.bar[st], parity);
-            dm_gu_row<TG, false>(rows + (size_t) warp * L.gu_row, c * kTmaGuRows + warp, sm.start[g], sm.start[g + 1],
+            dm_gu_row<TG, false>(rows + (size_t) warp * L.gu_row, c * kStageGuRows + warp, sm.start[g], sm.start[g + 1],
                                  sm.tok, xq, L, gate, up, nullptr, lane, sm.gptr[g]);
             __threadfence();
             __syncthreads();
@@ -1489,38 +1471,29 @@ __device__ int dm_experts_tma(DmTmaShared& sm, int ng, const block_q8_1* __restr
                 g_staged = g;
                 __syncthreads();
             }
-            dm_bar_wait(&sm.bar[st], parity);
             constexpr int R = dm_down_rows<TD>();
 #pragma unroll
-            for (int sb = 0; sb < kTmaDownRows / R; ++sb)
-                dm_down_item<TD>(rows + (size_t) (sb * R) * L.d_row, e0, e1, sm.hq, L, c * (kTmaDownRows / R) + sb,
-                                 sm.out + sb * R, tid, kTmaDownRows, sm.gptr[g]);
+            for (int sb = 0; sb < kStageDownRows / R; ++sb)
+                dm_down_item<TD>(rows + (size_t) (sb * R) * L.d_row, e0, e1, sm.hq, L, c * (kStageDownRows / R) + sb,
+                                 sm.out + sb * R, tid, kStageDownRows, sm.gptr[g]);
             __syncthreads();
-            constexpr int q = kTmaDownRows / 4;
+            constexpr int q = kStageDownRows / 4;
             const int nq = (e1 - e0) * q;
             for (int i = tid; i < nq; i += kDmThreads) {
                 const int e = i / q, cc = i - e * q;
-                *(float4*) (out + (size_t) sm.dst[e0 + e] * L.n_embd + c * kTmaDownRows + cc * 4) =
-                    *(const float4*) &sm.out[e * kTmaDownRows + cc * 4];
+                *(float4*) (out + (size_t) sm.dst[e0 + e] * L.n_embd + c * kStageDownRows + cc * 4) =
+                    *(const float4*) &sm.out[e * kStageDownRows + cc * 4];
             }
         }
     }
     return k;
 }
 
-__device__ __forceinline__ void dm_bars_init(DmTmaShared& sm) {
-    if (threadIdx.x == 0) {
-        for (int i = 0; i < kTmaStages; ++i)
-            asm volatile("mbarrier.init.shared::cta.b64 [%0], 1;" :: "r"(dm_smem(&sm.bar[i])) : "memory");
-        asm volatile("fence.mbarrier_init.release.cluster;" ::: "memory");
-    }
-}
-
 template<int TG, int TD>
-__global__ void __launch_bounds__(kDmThreads) dm_vram_tma_kernel(const DmPlan* __restrict__ plan,
+__global__ void __launch_bounds__(kDmThreads) dm_vram_staged_kernel(const DmPlan* __restrict__ plan,
                                                                  const block_q8_1* __restrict__ xq, NativeExpertLayout L,
                                                                  float* gate, float* up, float* out, unsigned int* sync) {
-    __shared__ DmTmaShared sm;
+    __shared__ DmStageShared sm;
     const int tid = threadIdx.x;
     const int ng = plan->counts[0];
     for (int i = tid; i <= ng; i += kDmThreads) {
@@ -1531,11 +1504,10 @@ __global__ void __launch_bounds__(kDmThreads) dm_vram_tma_kernel(const DmPlan* _
         sm.tok[i] = plan->tok[i];
         sm.dst[i] = plan->dst[i];
     }
-    dm_bars_init(sm);
-    dm_experts_tma<TG, TD>(sm, ng, xq, L, gate, up, out, sync + 1, blockIdx.x, gridDim.x, 0);
+    dm_experts_staged<TG, TD>(sm, ng, xq, L, gate, up, out, sync + 1, blockIdx.x, gridDim.x, 0);
     if (dm_arrive(sync, gridDim.x, sync + 1, ng)) sync[0] = 0u;
 }
-#endif  // sm_90+ (the TMA pipeline)
+
 
 // ---------------------------------------------------------------- the VRAM share as three launches, NR rows a warp
 // row_dot_multi over NR rows at once: each row's sums are row_dot_multi's (the same calls, k lane-strided, added in the

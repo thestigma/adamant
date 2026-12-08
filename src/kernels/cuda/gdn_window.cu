@@ -196,14 +196,18 @@ __device__ __forceinline__ void rec_sync() {
     else __syncthreads();
 }
 
-// Below sm_90 (a peer-tier build for an older card) the cluster machinery does not exist: only the SPLIT
-// instantiation is compiled there, where `cluster` is always null, so its type degenerates to void*.
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 900
-#define DM_REC_NO_CLUSTERS 1
-using DmRecClusterPtr = void*;
-#else
+// Below sm_90 (an sm_86/sm_89 build) the cluster machinery does not exist: only the SPLIT instantiations are
+// compiled, where `cluster` is always null, so its type degenerates to void*.  The predicate must be the
+// `!defined || >= 900` shape: on CUDA 13.0.88's host pass `defined(__CUDA_ARCH__)` reports TRUE while the
+// arithmetic evaluation of `__CUDA_ARCH__ == 0` reports FALSE, so the `defined && < 900` form the file used
+// takes the no-cluster side on the host pass too and leaves the launcher's rec_kernel/gates_kernel/seg_conv
+// references undefined.
+#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 900
 #define DM_REC_NO_CLUSTERS 0
 using DmRecClusterPtr = cg::cluster_group*;
+#else
+#define DM_REC_NO_CLUSTERS 1
+using DmRecClusterPtr = void*;
 #endif
 
 // One block of a head's cluster.  `head` = the launch's value head (head_map), `rank` = its column group.  SPLIT: no cluster and no z; the
@@ -826,6 +830,7 @@ __global__ void __launch_bounds__(128) rec_norm_kernel(const DecRecArgs a, int T
 }  // namespace
 
 #ifndef FZ_DEV_ONLY   // host side: another translation unit (the mid chain) takes only the device code
+#if !defined(__CUDA_ARCH__)   // the pre-sm_90 device pass skips the cluster definitions the launchers name below
 // the launch's value heads under the head map; -1 when the map is out of range
 static int mapped_heads(const DecRecArgs& a) {
     if (a.nk == 0) return a.h_v;
@@ -946,5 +951,6 @@ void dec_gdn_rec_norm(const DecRecArgs& a, int n_tok, void* stream) {
     if (e != cudaSuccess) { basalt::log::error("basalt", "dec_gdn_rec_norm: %s", cudaGetErrorString(e)); std::exit(1); }
 }
 
+#endif   // !defined(__CUDA_ARCH__)
 #endif
 }  // namespace basalt::kernels

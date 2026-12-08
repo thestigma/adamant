@@ -4,7 +4,8 @@
 // same way.  The router part reproduces kernels built WITH fast math (the MMVF GEMV and the native top-10): those
 // operations are spelled out as the flush-to-zero PTX instructions that build emits.
 #include "basalt/core/device_copy.hpp"
-#include "basalt/core/diag.hpp"
+#include "basalt/core/diag.hpp"
+#include "basalt/cuda_target.hpp"
 #include "basalt/models/qwen4exp/kernels/hc_fused.hpp"
 #include "basalt/models/qwen4exp/kernels/hc_fp8_mix.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
@@ -63,7 +64,7 @@ constexpr int CN_ROWS = LR + HC;               // dot products per (token, half-
 constexpr int CN_SB = CN_W / 32 * 2;           // scale bytes per row and half-stream
 constexpr int CN_WB = CN_RG * CN_W;            // weight bytes in shared memory
 constexpr int CN_SWB = 4 * CN_SB;              // scale bytes per warp's four rows
-constexpr int CN_SWT = 384;                    // tensor copies: a warp's scales on their own 128-byte aligned run
+constexpr int CN_SWT = 384;                    // a warp's scales on their own 128-byte aligned run
 constexpr int CN_XOFF = CN_WB + WARPS * CN_SWT; // x after the weights and scales
 constexpr int CN_MIN_NU = N / 32;              // up slices of 32 columns at most
 constexpr int CN_PART = MAXT * CN_HS * CN_ROWS;   // floats of the dot products
@@ -180,14 +181,6 @@ struct HcSync {
 __device__ HcSync g_hc_sync[NSLOT];
 static_assert(sizeof(g_hc_q8cnt) / sizeof(g_hc_q8cnt[0]) == NSLOT, "a q8_1 count set per counter set");
 
-// A tensor map as a kernel argument. The descriptor type is aligned more strictly than the hardware needs on newer
-// toolkits, and a by-value argument with that alignment is not representable on every host compiler, so the argument
-// carries the bytes at the boundary the hardware requires and the kernel reads them as descriptors.
-struct alignas(64) TmaDesc {
-    unsigned long long w[16];
-};
-static_assert(sizeof(TmaDesc) == sizeof(CUtensorMap), "a descriptor argument is the descriptor's size");
-
 struct HcLaunch {
     HcFusedArgs a;
     int nb;          // CTAs (one per SM)
@@ -204,62 +197,35 @@ struct HcLaunch {
     float* t10_dummy;                      // [NE] fixed logits for the top-10's dry run
     float* t10_scratch;                    // [nb][2 * KT] its outputs
     unsigned long long* lg64;              // [MAXT][NE] logits tagged with the read's epoch (tag << 32 | f32 bits)
-    TmaDesc tm[6];   // q_down, s_down, q_inject, s_inject by four rows; q_up, s_up
 };
-
-// cuda.h gives the descriptor its alignas only when the compiler reports a C++11 __cplusplus, which MSVC does not
-// unless the build passes /Zc:__cplusplus. A descriptor off the boundary faults when the kernel reads it, so the build
-// says so at compile time rather than at launch. The boundary is named here rather than taken from the header, whose
-// spelling of it changed between toolkit versions; 64 is what the hardware requires, and the newer toolkits align
-// the type more strictly, which satisfies it.
-static_assert(alignof(CUtensorMap) >= 64, "CUtensorMap lost its alignas: the build needs /Zc:__cplusplus");
-static_assert(offsetof(HcLaunch, tm) % 64 == 0, "the TMA descriptors must sit on the map boundary");
 
 // ---------------------------------------------------------------- primitives
 __device__ __forceinline__ unsigned smem_u32(const void* p) { return (unsigned) __cvta_generic_to_shared(p); }
-__device__ __forceinline__ void mbar_init(uint64_t* bar, unsigned count) {
-    asm volatile("mbarrier.init.shared::cta.b64 [%0], %1;" ::"r"(smem_u32(bar)), "r"(count) : "memory");
-    asm volatile("fence.mbarrier_init.release.cluster;" ::: "memory");
+__device__ __forceinline__ unsigned smem_u32(const void* p) { return (unsigned) __cvta_generic_to_shared(p); }
+// One 16-byte piece of global memory into shared memory.  Every copy below is placed so that both sides sit on the
+// 16-byte boundary these take, which is what the weight and scale layouts were laid out for.
+__device__ __forceinline__ void cp_async16(void* dst, const void* src) {
+    asm volatile("cp.async.cg.shared.global [%0], [%1], 16;" ::"r"(smem_u32(dst)), "l"(src) : "memory");
 }
-__device__ __forceinline__ void mbar_expect_tx(uint64_t* bar, unsigned bytes) {
-    asm volatile("mbarrier.arrive.expect_tx.shared::cta.b64 _, [%0], %1;" ::"r"(smem_u32(bar)), "r"(bytes) : "memory");
+__device__ __forceinline__ void cp_commit() { asm volatile("cp.async.commit_group;" ::: "memory"); }
+// This thread's copies have landed; that they are visible to the rest of the CTA or warp is the caller's barrier.
+__device__ __forceinline__ void cp_wait0() { asm volatile("cp.async.wait_group 0;" ::: "memory"); }
+// A byte range as 16-byte cp.async pieces (plus the <16-byte tail as 4-byte ones); every thread takes its share.
+__device__ __forceinline__ void stage_bytes(char* dst, const void* src, int bytes, int tid, int nthr) {
+    const int units = bytes >> 4;
+    for (int q = tid; q < units; q += nthr)
+        asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\n"
+                     ::"r"(smem_u32(dst + 16 * q)), "l"((const uint8_t*) src + 16 * q) : "memory");
+    if (tid < ((bytes & 15) >> 2))
+        asm volatile("cp.async.ca.shared.global [%0], [%1], 4;\n"
+                     ::"r"(smem_u32(dst + 16 * units + 4 * tid)), "l"((const uint8_t*) src + 16 * units + 4 * tid)
+                     : "memory");
 }
-__device__ __forceinline__ void mbar_wait(uint64_t* bar, unsigned ph) {
-    unsigned done = 0;
-    while (!done) {
-        asm volatile("{ .reg .pred p; mbarrier.try_wait.parity.shared::cta.b64 p, [%1], %2; selp.u32 %0, 1, 0, p; }"
-                     : "=r"(done) : "r"(smem_u32(bar)), "r"(ph) : "memory");
-    }
-}
-__device__ __forceinline__ void mbar_arrive(uint64_t* bar) {
-    asm volatile("mbarrier.arrive.shared::cta.b64 _, [%0];" ::"r"(smem_u32(bar)) : "memory");
-}
-__device__ __forceinline__ void bulk_g2s(void* dst, const void* src, unsigned bytes, uint64_t* bar) {
-    asm volatile("cp.async.bulk.shared::cta.global.mbarrier::complete_tx::bytes [%0], [%1], %2, [%3];"
-                 ::"r"(smem_u32(dst)), "l"(src), "r"(bytes), "r"(smem_u32(bar)) : "memory");
-}
-// A 2D tensor copy (box of the map) at element coordinates (x, y) into shared memory, completing on bar.
-__device__ __forceinline__ void tma_2d(void* dst, const CUtensorMap* map, int x, int y, uint64_t* bar) {
-    asm volatile("cp.async.bulk.tensor.2d.shared::cta.global.tile.mbarrier::complete_tx::bytes [%0], [%1, {%2, %3}], [%4];"
-                 ::"r"(smem_u32(dst)), "l"(reinterpret_cast<uint64_t>(map)), "r"(x), "r"(y), "r"(smem_u32(bar))
-                 : "memory");
-}
-__device__ __forceinline__ void tma_3d(void* dst, const CUtensorMap* map, int x, int y, int z, uint64_t* bar) {
-    asm volatile("cp.async.bulk.tensor.3d.shared::cta.global.tile.mbarrier::complete_tx::bytes [%0], [%1, {%2, %3, %4}], [%5];"
-                 ::"r"(smem_u32(dst)), "l"(reinterpret_cast<uint64_t>(map)), "r"(x), "r"(y), "r"(z), "r"(smem_u32(bar))
-                 : "memory");
-}
-__device__ __forceinline__ void tma_4d(void* dst, const CUtensorMap* map, int x, int y, int z, int w, uint64_t* bar) {
-    asm volatile("cp.async.bulk.tensor.4d.shared::cta.global.tile.mbarrier::complete_tx::bytes [%0], [%1, {%2, %3, %4, %5}], [%6];"
-                 ::"r"(smem_u32(dst)), "l"(reinterpret_cast<uint64_t>(map)), "r"(x), "r"(y), "r"(z), "r"(w), "r"(smem_u32(bar))
-                 : "memory");
-}
-__device__ __forceinline__ void prefetch_l2(const void* p, size_t bytes) {   // 16-byte aligned, multiple of 16
+// L2 prefetches of a byte range: no data moves to the SM.
+__device__ __forceinline__ void prefetch_l2(const void* p, size_t bytes) {
     const char* c = (const char*) p;
-    for (size_t o = 0; o < bytes; o += 65536) {
-        const unsigned sz = (unsigned) (bytes - o < 65536 ? bytes - o : 65536);
-        asm volatile("cp.async.bulk.prefetch.L2.global [%0], %1;" ::"l"(c + o), "r"(sz) : "memory");
-    }
+    for (size_t o = 0; o < bytes; o += 128) asm volatile("prefetch.global.L2 [%0];" ::"l"(c + o) : "memory");
+}
 }
 // DBG: the bench's phase times (a separate instantiation of the kernel); otherwise no code at all
 template <bool DBG>
@@ -301,10 +267,13 @@ __device__ __forceinline__ void tagged_settle(unsigned long long (&w)[M], unsign
             }
     } while (bad);
 }
-// every thread's writes so far (ordered before the increment by the barrier), then one release increment
+// every thread's writes so far, then one release increment
 __device__ __forceinline__ void cta_signal(unsigned* ctr, int tid) {
     __syncthreads();
-    if (tid == 0) asm volatile("red.release.gpu.global.add.u32 [%0], 1;" ::"l"(ctr) : "memory");
+    if (tid == 0) {
+        __threadfence();
+        atomicAdd(ctr, 1u);
+    }
 }
 // fence false: the acquire load and the barrier order the CTA's later accesses (no full fence)
 __device__ __forceinline__ void cta_wait(const unsigned* ctr, unsigned target, int tid, bool fence = true) {
@@ -469,30 +438,30 @@ __device__ __forceinline__ CnRows cn_rows(const HcFusedArgs& a, int d) {
     }
     return {a.q_inject, a.s_inject, LR, HC, d - CN_G * CN_HS};
 }
-// Warp w's rows [4 w, 4 w + 4) (weights and scales of the half-stream) by two tensor copies into shared memory on
-// bars[w], its scales at CN_SWT per warp; warps past the rows arrive alone.  False: no rows (no w_inject), the barriers
-// untouched.
+// Warp w's rows [4 w, 4 w + 4) (the weights and the scales of the half-stream) into shared memory, its scales at
+// CN_SWT per warp.  The warp's lanes share the copies; nothing is issued when the item has no rows.
 // dw (non-null, the int8-row form's w_down rows): the rows' scales into dw[0..nrows), read before the dependency wait
-__device__ bool cn_issue(const HcFusedArgs& a, int d, int tid, char* smem, uint64_t* bars, const CUtensorMap* tm,
-                         float* dw = nullptr) {
+__device__ bool cn_issue(const HcFusedArgs& a, int d, int tid, char* smem, float* dw = nullptr) {
     const CnRows w = cn_rows(a, d);
     if (w.q == nullptr) return false;
     if (dw != nullptr && a.i8_down != nullptr && w.row0 < LR && tid < w.nrows)
         dw[tid] = __ldg(reinterpret_cast<const float*>(a.i8_down + (size_t) LR * D) + w.row0 + tid);
     const int warp = tid >> 5, lane = tid & 31;
-    if (4 * warp >= w.nrows) {
-        if (lane == 0) mbar_arrive(&bars[warp]);
-        return true;
+    if (4 * warp >= w.nrows) return true;
+    constexpr int QCH = CN_W / 16, SCH = CN_SB / 16;   // 16-byte chunks of a row's weights, of its scales
+    const bool i8 = w.row0 < LR && a.i8_down != nullptr;   // int8-row codes: their scales are read from global memory
+    for (int c = lane; c < 4 * QCH; c += 32) {
+        const int r = c / QCH, o = c - r * QCH;
+        cp_async16(smem + (4 * warp + r) * CN_W + o * 16,
+                   w.q + (size_t) (4 * warp + r) * D + w.hs * CN_W + o * 16);
     }
-    if (lane == 0) {
-        const CUtensorMap* m = w.row0 < LR ? &tm[0] : &tm[2];
-        const int y = (w.row0 < LR ? w.row0 : 0) + 4 * warp;
-        uint64_t* bar = &bars[warp];
-        const bool i8 = w.row0 < LR && a.i8_down != nullptr;   // int8-row codes: their scales are read from global memory
-        mbar_expect_tx(bar, 4 * (CN_W + (i8 ? 0 : CN_SB)));
-        tma_2d(smem + 4 * warp * CN_W, m, w.hs * (CN_W / 8), y, bar);
-        if (!i8) tma_2d(smem + CN_WB + warp * CN_SWT, m + 1, w.hs * (CN_W / G8), y, bar);
-    }
+    if (!i8)
+        for (int c = lane; c < 4 * SCH; c += 32) {
+            const int r = c / SCH, o = c - r * SCH;
+            cp_async16(smem + CN_WB + warp * CN_SWT + r * CN_SB + o * 16,
+                       w.s + (size_t) (4 * warp + r) * (D / G8) + w.hs * (CN_W / G8) + o * 8);
+        }
+    cp_commit();
     return true;
 }
 // x of the half-stream for every token into shared memory as two planes per token ([T][2][CN_W / 8] float4: floats 0-3,
@@ -588,11 +557,12 @@ __device__ void cn_x(const HcFusedArgs& a, int hs, int tid, char* smem, float* p
 // Warp w: rows 4 w .. 4 w + 3 against every token, lane L taking chunks L + 32 q, q ascending (one scale per chunk's dot
 // product); the sums of all (row, token) pairs reduced 16 at a time.
 template <int T>
-__device__ void cn_dot(const CnRows& w, int tid, const char* smem, uint64_t* bars, unsigned ph, float* cnp,
+__device__ void cn_dot(const CnRows& w, int tid, const char* smem, float* cnp,
                        unsigned long long* cnp64 = nullptr, unsigned tag = 0) {
     const int warp = tid >> 5, lane = tid & 31;
     if (4 * warp >= w.nrows) return;
-    mbar_wait(&bars[warp], ph);
+    cp_wait0();   // the warp's own copies of its rows and scales
+    __syncwarp();
     const int soff = CN_WB + warp * CN_SWT;
     const float4* X = reinterpret_cast<const float4*>(smem + CN_XOFF);
     float acc[4 * T];
@@ -639,14 +609,15 @@ __device__ void cn_dot(const CnRows& w, int tid, const char* smem, uint64_t* bar
 // of row 4 w + r for tokens h, h + 2, ..: each block's exact integer dot, then acc = fmaf(d_x, dot, acc); the
 // chains end as ((c0 + c1) + (c2 + c3)) times the row's scale (native_mmvq's int8-row chain).
 template <int T>
-__device__ void cn_dot_i8(const HcFusedArgs& a, const CnRows& w, int tid, const char* smem, uint64_t* bars, unsigned ph,
+__device__ void cn_dot_i8(const HcFusedArgs& a, const CnRows& w, int tid, const char* smem,
                           unsigned long long* cnp, unsigned tag, const float* s_dw) {
     constexpr int TH = (T + 1) / 2;
     const int warp = tid >> 5, lane = tid & 31, c = lane & 3, r = (lane >> 2) & 3, h = lane >> 4;
     if (4 * warp >= w.nrows) return;
     const int row = w.row0 + 4 * warp + r;
     const float dw = s_dw != nullptr ? s_dw[row - w.row0] : __ldg(reinterpret_cast<const float*>(a.i8_down + (size_t) LR * D) + row);
-    mbar_wait(&bars[warp], ph);
+    cp_wait0();   // the warp's own copies of its rows and scales
+    __syncwarp();
     const int8_t* qs = reinterpret_cast<const int8_t*>(smem + CN_XQOFF);
     const float* xd = reinterpret_cast<const float*>(smem + CN_XDOFF);
     const char* wr = smem + (4 * warp + r) * CN_W;
@@ -762,7 +733,7 @@ struct UpSmem {
     float *lo, *rp, *px, *g;
     uint16_t* sc;
 };
-// The slice as one tensor copy (hc_up_tma): 16-byte k-chunk c of row slot r = 32 stream + col at c * UPCM_CH + 16 r
+// The slice as staged copies (hc_up_copy): 16-byte k-chunk c of row slot r = 32 stream + col at c * UPCM_CH + 16 r
 // (eight consecutive slots are one conflict-free ldmatrix matrix); scales at slot * SU8.
 constexpr int UPCM_SL = 32;                    // row slots per stream
 constexpr int UPCM_CH = HC * UPCM_SL * 16;     // bytes per k-chunk
@@ -784,12 +755,29 @@ static_assert(128 + UPSC_B + HC * UPCM_SL * 4 + (UPCM_SL * UPGB8 > UPCM ? UPCM_S
                   (MAXT * LOS + 3 * MAXT * HC * UPCM_SL) * 4 <= SMEM,
               "an up item fits, with its row slots' int8-row scales after the scales' area");
 
-// Thread 0: the slice's 8-bit rows (32 slots per stream from column c0; slots past the slice hold other columns or
-// zeros) and their scales in up_smem's chunk layout, completing on bar.
-__device__ void hc_up_tma(UpSlice sl, char* smem, uint16_t* sc, const CUtensorMap* tm, uint64_t* bar, bool i8) {
-    mbar_expect_tx(bar, UPCM + (i8 ? 0 : HC * UPCM_SL * SU8 * 2));
-    tma_4d(smem, &tm[0], 0, sl.c0, 0, 0, bar);
-    if (!i8) tma_3d(sc, &tm[1], 0, sl.c0, 0, bar);
+// Every thread: the slice's 8-bit rows (32 slots per stream from column c0, zeros past the matrix's last column) and
+// their scales, in up_smem's chunk layout.  The int8-row form stages the codes only: its row scales come from global
+// memory (s_udw, read by the caller).
+__device__ void hc_up_copy(const HcFusedArgs& a, UpSlice sl, int tid, char* smem, uint16_t* sc) {
+    constexpr int KC = LR / 16;                      // 16-byte k-chunks of a row
+    constexpr int SC8 = SU8 / 8;                     // 16-byte chunks of a row's scales
+    constexpr int NQ = HC * UPCM_SL * KC, NS = HC * UPCM_SL * SC8;
+    const bool i8 = a.i8_up != nullptr;
+    for (int v = tid; v < NQ; v += THREADS) {
+        const int kc = v % KC, t = v / KC, slot = t % UPCM_SL, c = t / UPCM_SL, col = sl.c0 + slot;
+        void* const dst = smem + kc * UPCM_CH + 16 * (c * UPCM_SL + slot);
+        const uint8_t* q = i8 ? reinterpret_cast<const uint8_t*>(a.i8_up) : reinterpret_cast<const uint8_t*>(a.q_up);
+        if (col < N) cp_async16(dst, q + ((size_t) (c * N + col)) * LR + 16 * kc);
+        else *reinterpret_cast<uint4*>(dst) = make_uint4(0u, 0u, 0u, 0u);
+    }
+    if (!i8)
+        for (int v = tid; v < NS; v += THREADS) {
+            const int kc = v % SC8, t = v / SC8, slot = t % UPCM_SL, c = t / UPCM_SL, col = sl.c0 + slot;
+            void* const dst = sc + (size_t) (c * UPCM_SL + slot) * SU8 + kc * 8;
+            if (col < N) cp_async16(dst, a.s_up + ((size_t) (c * N + col)) * SU8 + kc * 8);
+            else *reinterpret_cast<uint4*>(dst) = make_uint4(0u, 0u, 0u, 0u);
+        }
+    cp_commit();
 }
 
 // Before the down items are done: R' for the slice and R' * w_norm.
@@ -839,14 +827,14 @@ __device__ __forceinline__ void split_f16(float a, float b, uint32_t& hi, uint32
 template <int T, bool DBG>
 __device__ void hc_up_main_mma8(const HcFusedArgs& a, UpSlice sl, int tid, char* smem, unsigned long long* dbg, int b,
                                 const unsigned long long* cnp, const unsigned long long* cns, unsigned tag, bool out,
-                                uint64_t* wbar, unsigned wph, const float* s_udw) {
+                                const float* s_udw) {
     static_assert(T <= 8, "one mma column per token");
     const int lane = tid & 31, warp = tid >> 5, nc = sl.nc, c0 = sl.c0, g = lane >> 2, t4 = lane & 3;
     const UpSmem u = up_smem(smem, nc, T);
     __shared__ float s_rsv8[MAXT * HC];
     cn_lo<T, DBG>(a, cnp, cns, tag, tid, u.lo, LOS, s_rsv8, out, dbg, b);
     if (a.apply) hc_up_rout<T>(a, sl, tid, smem);   // every down item has read R (cn_lo saw all their sums)
-    mbar_wait(wbar, wph);   // the slice's 8-bit rows
+    cp_wait0();   // the slice's 8-bit rows (every thread's copies; the syncthreads makes them CTA-visible)
     __syncthreads();
     float rsr[2][HC];
 #pragma unroll
@@ -1180,10 +1168,8 @@ struct Items {
 constexpr int CAND_WORDS = 2 * NE + 2 * KT;   // hc_top10's shared memory per warp
 
 template <int T, bool DBG>
-__global__ void __launch_bounds__(THREADS, 1) hc_fused_kernel(const __grid_constant__ HcLaunch L) {
+__global__ void __launch_bounds__(THREADS, 1) hc_fused_kernel(const HcLaunch L) {
     extern __shared__ __align__(128) char smem[];
-    __shared__ __align__(8) uint64_t bars[2];   // the up slice's copy, the router rows
-    __shared__ __align__(8) uint64_t dbars[WARPS];   // the down items' rows, per warp
     __shared__ float s_ssp[MAXT * WARPS];   // the sums of squares per (token, warp)
     __shared__ int s_item;
     __shared__ unsigned s_tag;
@@ -1195,9 +1181,6 @@ __global__ void __launch_bounds__(THREADS, 1) hc_fused_kernel(const __grid_const
     const Items it(nb, L.nu, a.w_router != nullptr);
     stamp<DBG>(dbg, b, 0, tid);
     if (tid == 0) {
-        mbar_init(&bars[0], 1);
-        mbar_init(&bars[1], 1);
-        for (int p = 0; p < WARPS; ++p) mbar_init(&dbars[p], 1);
         s_item = (int) atomicAdd(&sy->q.v, 1u);
         s_tag = *reinterpret_cast<const volatile unsigned*>(&sy->epoch.v) + 1u;   // the read's tag: its counter set's use count
     }
@@ -1205,43 +1188,39 @@ __global__ void __launch_bounds__(THREADS, 1) hc_fused_kernel(const __grid_const
     int item = s_item;
     const unsigned tag = s_tag;
     bool staged = false;   // the first down item's rows were requested before the wait
-    bool cn_bars = false;  // the staged item uses dbars
     unsigned qpeek = 0;    // an up item: the queue's claim count seen while it runs
-    const CUtensorMap* const tms = reinterpret_cast<const CUtensorMap*>(L.tm);
     if (item < it.up) {    // the item's weights do not depend on the previous kernel
-        cn_bars = cn_issue(a, item, tid, smem, dbars, tms, s_dw);
+        cn_issue(a, item, tid, smem, s_dw);
         staged = true;
     }
     if (L.early == 1) pdl_launch_dependents();
     if (!L.chain) pdl_wait();
     if (L.early == 2) pdl_launch_dependents();
     stamp<DBG>(dbg, b, 1, tid);
-    unsigned up_ph = 0, rt_ph = 0, dn_ph = 0;
     while (item < it.end) {
         if (item < it.up) {
             const int d = item;
             if constexpr (DBG) if (tid == 0) dbg[b * 16 + 15] = 1;
-            if (!staged) cn_bars = cn_issue(a, d, tid, smem, dbars, tms, s_dw);
+            if (!staged) cn_issue(a, d, tid, smem, s_dw);
             const CnRows w = cn_rows(a, d);
             if (w.q != nullptr) {
                 if (a.i8_down != nullptr && w.row0 < LR) {   // x and its q8_1 blocks (cn_x ends on a barrier)
                     cn_x<T, 1>(a, w.hs, tid, smem, s_ssp, nullptr, d < CN_HS, {}, L.cns, tag);
                     stamp<DBG>(dbg, b, 2, tid);
-                    cn_dot_i8<T>(a, w, tid, smem, dbars, dn_ph, L.cnp, tag, s_dw);
+                    cn_dot_i8<T>(a, w, tid, smem, L.cnp, tag, s_dw);
                 } else {
                     cn_x<T>(a, w.hs, tid, smem, s_ssp, nullptr, d < CN_HS, {}, L.cns, tag);
                     stamp<DBG>(dbg, b, 2, tid);
-                    cn_dot<T>(w, tid, smem, dbars, dn_ph, nullptr, L.cnp, tag);
+                    cn_dot<T>(w, tid, smem, nullptr, L.cnp, tag);
                 }
             }
-            if (cn_bars) dn_ph ^= 1u;
             stamp<DBG>(dbg, b, 3, tid);
         } else if (item < it.rt) {
             const UpSlice sl = up_slice(item - it.up, it.nu);
             if constexpr (DBG) if (tid == 0) dbg[b * 16 + 15] = 2;
             uint16_t* const sc8 = up_smem(smem, sl.nc, T).sc;
             float* const s_udw = reinterpret_cast<float*>(reinterpret_cast<char*>(sc8) + UPSC_B);   // the slots' row scales
-            if (tid == 0) hc_up_tma(sl, smem, sc8, &tms[4], &bars[0], a.i8_up != nullptr);   // ahead of R'
+            hc_up_copy(a, sl, tid, smem, sc8);   // ahead of R'
             if (a.i8_up != nullptr && tid < HC * UPCM_SL) {   // the slots' row scales, ahead of the wait
                 const int c = tid / UPCM_SL, dd = tid - c * UPCM_SL;
                 s_udw[tid] = dd < sl.nc ? __ldg(reinterpret_cast<const float*>(a.i8_up + (size_t) D * LR) + c * N + sl.c0 + dd) : 0.0f;
@@ -1249,9 +1228,8 @@ __global__ void __launch_bounds__(THREADS, 1) hc_fused_kernel(const __grid_const
             hc_up_pre<T>(a, sl, tid, smem);
             if (tid == 0) qpeek = *reinterpret_cast<const volatile unsigned*>(&sy->q.v);
             stamp<DBG>(dbg, b, 2, tid);
-            hc_up_main_mma8<T, DBG>(a, sl, tid, smem, dbg, b, L.cnp, L.cns, tag, item == it.up, &bars[0], up_ph,
+            hc_up_main_mma8<T, DBG>(a, sl, tid, smem, dbg, b, L.cnp, L.cns, tag, item == it.up,
                                     a.i8_up != nullptr ? s_udw : nullptr);
-            up_ph ^= 1u;
             if (a.xq != nullptr && a.w_router == nullptr && !up_q8_inline(a, sl.c0, sl.nc))
                 hc_up_q8<T>(a, sl.c0, sl.nc, tid, g_hc_q8cnt[L.slot]);
             if (a.w_router != nullptr) {   // nothing waits on it without a router
@@ -1289,15 +1267,15 @@ __global__ void __launch_bounds__(THREADS, 1) hc_fused_kernel(const __grid_const
             const int r = item - it.rt, e0 = r * NE / NRT, e1 = (r + 1) * NE / NRT;
             const bool sh = r == 0 && a.w_gate_sh != nullptr;   // item 0's spare row: the shared expert's gate input
             char* const rt_p = smem + RT_MAX_ROWS * N * 2;
-            if (tid == 0) {   // the rows into shared memory while the up slices run
-                const unsigned bytes = (unsigned) (e1 - e0) * N * 2;
-                mbar_expect_tx(&bars[1], bytes + (sh ? N * 2 : 0));
-                bulk_g2s(smem, a.w_router + (size_t) e0 * N, bytes, &bars[1]);
-                if (sh) bulk_g2s(smem + bytes, a.w_gate_sh, N * 2, &bars[1]);
+            {   // the rows into shared memory while the up slices run
+                const int bytes = (e1 - e0) * N * 2;
+                stage_bytes(smem, a.w_router + (size_t) e0 * N, bytes, tid, THREADS);
+                if (sh) stage_bytes(smem + bytes, a.w_gate_sh, N * 2, tid, THREADS);
+                cp_commit();
             }
             cta_wait(&sy->up.v, (unsigned) it.nu, tid, false);
-            mbar_wait(&bars[1], rt_ph);
-            rt_ph ^= 1u;
+            cp_wait0();
+            __syncthreads();
             stamp<DBG>(dbg, b, 4, tid);
             hc_router_rows<T>(a, reinterpret_cast<const uint16_t*>(smem), e0, e1, tid, reinterpret_cast<float*>(rt_p), L.lg64,
                               tag, sh);
@@ -1381,9 +1359,8 @@ struct WideArgs {
     bool x_early;  // the x kernel releases its dependent at once
 };
 template <int T>
-__global__ void __launch_bounds__(THREADS, 1) hc_wide_x_kernel(const __grid_constant__ HcLaunch L, WideArgs W, int t0) {
+__global__ void __launch_bounds__(THREADS, 1) hc_wide_x_kernel(const HcLaunch L, WideArgs W, int t0) {
     extern __shared__ __align__(128) char smem[];
-    __shared__ __align__(8) uint64_t dbars[WARPS];
     __shared__ float s_ssp[MAXT * WARPS];
     const int hs = blockIdx.x, tid = threadIdx.x;
     t0 += blockIdx.y * T;
@@ -1393,19 +1370,15 @@ __global__ void __launch_bounds__(THREADS, 1) hc_wide_x_kernel(const __grid_cons
         a.bo_prev += (size_t) t0 * N;
         a.inj_prev += (size_t) t0 * HC;
     }
-    const CUtensorMap* const tms = reinterpret_cast<const CUtensorMap*>(L.tm);
     const int di = CN_G * CN_HS + hs;   // the half-stream's w_inject item
-    if (tid == 0)
-        for (int p = 0; p < WARPS; ++p) mbar_init(&dbars[p], 1);
-    __syncthreads();
-    const bool inj = cn_issue(a, di, tid, smem, dbars, tms);   // (constant weights, ahead of the wait)
+    const bool inj = cn_issue(a, di, tid, smem);   // (constant weights, ahead of the wait)
     pdl_wait();
     if (W.x_early) pdl_launch_dependents();
     CnXq xq;
     xq.qg = W.xq + (size_t) t0 * (D / 32) + hs * CN_XB;
     xq.qstride = D / 32;
     cn_x<T, 2>(a, hs, tid, smem, s_ssp, W.cns + (size_t) t0 * CN_HS, true, xq);
-    if (inj) cn_dot<T>(cn_rows(a, di), tid, smem, dbars, 0, W.cnp + (size_t) t0 * CN_HS * CN_ROWS);
+    if (inj) cn_dot<T>(cn_rows(a, di), tid, smem, W.cnp + (size_t) t0 * CN_HS * CN_ROWS);
 }
 // rows [16 MT bx, +16 MT) of w_down over half-stream z for tokens [32 by, +32): the four warps are the four chains (warp w
 // takes blocks kb = w, w + 4, ..: chain kb % 4, each in order), every block's exact integer dots by one mma.m16n8k32 a
@@ -1657,12 +1630,13 @@ const DevInfo& dev_info() {
     if (!d.checked.load(std::memory_order_acquire)) {
         std::lock_guard<std::mutex> lk(g_dev_mu);
         if (!d.checked.load(std::memory_order_relaxed)) {
-            int major = 0, sms = 0, optin = 0;
+            int major = 0, minor = 0, sms = 0, optin = 0;
             cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev);
+            cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, dev);
             cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev);
             cudaDeviceGetAttribute(&optin, cudaDevAttrMaxSharedMemoryPerBlockOptin, dev);
             d.sms = sms;
-            d.ok = major == 12 && optin >= SMEM + 1024 &&
+            d.ok = basalt::cuda_target::supports(major, minor) && optin >= SMEM + 1024 &&
                    cudaMalloc((void**) &d.t10, ((size_t) NE + (size_t) sms * 2 * KT) * 4) == cudaSuccess &&
                    cudaMalloc((void**) &d.cn, (size_t) NSLOT * CN_SLOT * 8) == cudaSuccess &&
                    cudaMemset(d.cn, 0, (size_t) NSLOT * CN_SLOT * 8) == cudaSuccess &&   // tag 0: no read's
@@ -1903,72 +1877,7 @@ void hc_fused_set_debug(unsigned long long* dbg) {
 
 #ifdef HC_FUSED_VARIANT   // another width's build keeps its copies of these to itself
 namespace {
-#endif
-// cuTensorMapEncodeTiled from the driver; the maps of a read's 8-bit matrices, kept per q_down.
-using EncodeFn = CUresult (*)(CUtensorMap*, CUtensorMapDataType, cuuint32_t, void*, const cuuint64_t*, const cuuint64_t*,
-                              const cuuint32_t*, const cuuint32_t*, CUtensorMapInterleave, CUtensorMapSwizzle,
-                              CUtensorMapL2promotion, CUtensorMapFloatOOBfill);
-EncodeFn encode_fn() {
-    static const EncodeFn f = [] {
-        void* p = nullptr;
-        cudaDriverEntryPointQueryResult q{};
-        if (cudaGetDriverEntryPointByVersion("cuTensorMapEncodeTiled", &p, 12000, cudaEnableDefault, &q) != cudaSuccess ||
-            q != cudaDriverEntryPointSuccess) {
-            cudaGetLastError();
-            return (EncodeFn) nullptr;
-        }
-        return reinterpret_cast<EncodeFn>(p);
-    }();
-    return f;
-}
-// dims[0] elements of the type, innermost; strides (bytes) of dims 1.. ; box per dim.
-bool tmap(CUtensorMap* m, const void* base, CUtensorMapDataType ty, int rank, const cuuint64_t* dims,
-          const cuuint64_t* strides, const cuuint32_t* box) {
-    const EncodeFn f = encode_fn();
-    if (f == nullptr || base == nullptr) return false;
-    const cuuint32_t es[5] = {1, 1, 1, 1, 1};
-    return f(m, ty, (cuuint32_t) rank, const_cast<void*>(base), dims, strides, box, es, CU_TENSOR_MAP_INTERLEAVE_NONE,
-             CU_TENSOR_MAP_SWIZZLE_NONE, CU_TENSOR_MAP_L2_PROMOTION_L2_256B, CU_TENSOR_MAP_FLOAT_OOB_FILL_NONE) == CUDA_SUCCESS;
-}
-// A row-major [rows][cols] matrix (row stride `stride` bytes), box [box_r][box_c].
-bool tmap_2d(CUtensorMap* m, const void* base, CUtensorMapDataType ty, uint64_t cols, uint64_t rows, uint64_t stride,
-             uint32_t box_c, uint32_t box_r) {
-    const cuuint64_t dim[2] = {cols, rows}, str[1] = {stride};
-    const cuuint32_t box[2] = {box_c, box_r};
-    return tmap(m, base, ty, 2, dim, str, box);
-}
-struct CnMaps {
-    CUtensorMap tm[6];
-    bool ok;
-};
-// The tensor maps of a read's 8-bit matrices; false when one failed.
-bool cn_maps(const HcFusedArgs& h, CUtensorMap* tm) {
-    static std::mutex mu;
-    static std::unordered_map<const void*, CnMaps> cache;
-    std::lock_guard<std::mutex> lk(mu);
-    // the int8-row form: its codes in place of the 8-bit copies' (their scales are read from global memory)
-    const void* qdown = h.i8_down != nullptr ? (const void*) h.i8_down : (const void*) h.q_down;
-    const void* qup = h.i8_up != nullptr ? (const void*) h.i8_up : (const void*) h.q_up;
-    auto it = cache.find(qdown);
-    if (it == cache.end()) {
-        CnMaps c{};
-        constexpr auto U64 = CU_TENSOR_MAP_DATA_TYPE_UINT64, U16 = CU_TENSOR_MAP_DATA_TYPE_UINT16;
-        c.ok = tmap_2d(&c.tm[0], qdown, U64, D / 8, LR, D, CN_W / 8, 4) &&
-               (h.i8_down != nullptr || tmap_2d(&c.tm[1], h.s_down, U16, D / G8, LR, D / G8 * 2, CN_W / G8, 4)) &&
-               (h.q_inject == nullptr || (tmap_2d(&c.tm[2], h.q_inject, U64, D / 8, HC, D, CN_W / 8, 4) &&
-                                          tmap_2d(&c.tm[3], h.s_inject, U16, D / G8, HC, D / G8 * 2, CN_W / G8, 4)));
-        // q_up [HC][N][LR] as (16 bytes, column, stream, k-chunk) -> hc_up_tma's chunk layout; s_up [HC][N][SU8]
-        const cuuint64_t qd[4] = {2, N, HC, LR / 16}, qs[3] = {LR, (cuuint64_t) N * LR, 16};
-        const cuuint32_t qb[4] = {2, UPCM_SL, HC, LR / 16};
-        const cuuint64_t sd[3] = {SU8, N, HC}, ss[2] = {SU8 * 2, (cuuint64_t) N * SU8 * 2};
-        const cuuint32_t sb[3] = {SU8, UPCM_SL, HC};
-        c.ok = c.ok && tmap(&c.tm[4], qup, U64, 4, qd, qs, qb) && (h.i8_up != nullptr || tmap(&c.tm[5], h.s_up, U16, 3, sd, ss, sb));
-        it = cache.emplace(qdown, c).first;
-    }
-    std::copy(it->second.tm, it->second.tm + 6, tm);
-    return it->second.ok;
-}
-#ifdef HC_FUSED_VARIANT
+#endif#ifdef HC_FUSED_VARIANT
 }  // namespace
 #endif
 
@@ -2021,12 +1930,6 @@ static void hc_fused_read_tile(const HcFusedArgs& a, void* stream, bool chain = 
     L.cnp = d.cn + (size_t) L.slot * CN_SLOT;
     L.cns = L.cnp + CN_PART;
     L.lg64 = d.lg + (size_t) L.slot * MAXT * NE;
-    CUtensorMap maps[6];
-    if (!cn_maps(L.a, maps)) {
-        basalt::log::error("basalt", "hc_fused_read: the tensor maps of the 8-bit matrices failed");
-        std::exit(1);
-    }
-    std::memcpy(L.tm, maps, sizeof L.tm);
     L.nu = a.xq != nullptr && a.w_router == nullptr ? CN_MIN_NU : 0;   // whole q8_1 blocks
     launch_pdl(kKernels[g_dbg != nullptr ? 1 : 0][a.T - 1], dim3((unsigned) L.nb), dim3(THREADS), (size_t) SMEM,
                (cudaStream_t) stream, L);
@@ -2054,12 +1957,6 @@ static void hc_fused_read_wide(const HcFusedArgs& a, void* stream) {
         std::exit(1);
     }
     if (a.w_inject == nullptr) h.q_inject = nullptr;
-    CUtensorMap maps[6];
-    if (!cn_maps(h, maps)) {
-        basalt::log::error("basalt", "hc_fused_read: the tensor maps of the 8-bit matrices failed");
-        std::exit(1);
-    }
-    std::memcpy(L.tm, maps, sizeof L.tm);
     char* base = d.wide + (size_t) g_wide_slot * kWideSlotBytes;
     g_wide_slot = (g_wide_slot + 1) % kWideSlots;
     WideArgs W;
