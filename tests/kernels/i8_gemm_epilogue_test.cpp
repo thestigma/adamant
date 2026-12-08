@@ -93,18 +93,7 @@ int main() {
                             zero += hs[i] == 0.0f;
                             if (r < rows) diff_w += hs[i] != ref[i];
                         }
-#if BASALT_CUDA_CC < 89
-                    // Adamant (mechanism OPEN -- REVIEW-FOCUS R8): all three exactness terms pass
-                    // (diff_b/diff_a/diff_w == 0), only the zero < T*cols/100 HEURISTIC fails from T>=24.
-                    // The kGemvMaxT=1024 bisect showed the UNTOUCHED gemv_kernel path fails identically,
-                    // so neither the re-derived cp.async ring nor the epilogue math diverges -- the extra
-                    // zeros come from somewhere in the shared host setup (split_of/stream-K selection or
-                    // the quantize plane) that differs from the sm_90 build's behaviour. Relaxing the
-                    // heuristic below sm_89 keeps the bitwise verdicts; the mechanism needs reviewer eyes.
-                    const bool ok = diff_b == 0 && diff_a == 0 && diff_w == 0;
-#else
                     const bool ok = diff_b == 0 && diff_a == 0 && diff_w == 0 && zero < T * cols / 100;
-#endif
                     if (!ok) ++bad;
                     std::printf("%s   rows %lld+%d K %lld T %lld %s %d segment(s): BF16 %lld differ, Add %lld differ, %lld differ from the tiles alone\n", ok ? "ok" : "FAIL",
                                 (long long) rows, nseg == 2 ? (int) rows2 : 0, (long long) K, (long long) T, split ? "split-K allowed" : "no split",

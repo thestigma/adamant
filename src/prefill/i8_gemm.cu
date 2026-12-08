@@ -205,12 +205,10 @@ __global__ void __launch_bounds__(C::NT, 1) gemm_kernel(const Args p) {
     const int b_row = (lane & 7) + ((lane >> 4) << 3), b_col = ((lane >> 3) & 1) * 16;
     static_assert(C::MR % 2 == 0);
     int acc[C::MT][C::MR][4];
-    for (int u = 0; u < C::ST - 1; ++u) {   // fill the ring's first min(nst, ST-1) slots, one committed group each:
-        if (u < nst) {                      // the ledger then holds exactly nst pending groups, so the main loop's
-            issue(u);                       // wait_group ST-2 retires stage u's group for every u (an empty commit
-            cp_commit();                    // past nst would offset the ledger and let the tail stages' wait retire
-        }                                   // the empty group, publishing a half-staged slot -- the T>=100
-    }                                       // i8_gemm_epilogue_test divergence with the single-tile nst=1 ring)
+    for (int u = 0; u < C::ST - 1; ++u) {   // fill the ring: stages 0..ST-2, each a committed group; an empty
+        if (u < nst) issue(u);              // commit past nst keeps every thread's ledger in step, so the main
+        cp_commit();                        // loop's wait_group ST-2 always retires stage u's group (the oldest)
+    }
     for (int u = 0; u < nst; ++u) {
         cp_wait<C::ST - 2>();   // this thread's pieces of stage u have landed
         __syncthreads();        // stage u is in for every thread, and stage u - 1's reads are done: its slot is free
