@@ -541,7 +541,10 @@ __device__ __forceinline__ DecRecArgs seg_args(const DecRecArgs& a0, const SegRo
 }
 
 // rec_kernel over a segmented window: cluster row y is a window row, of which only a segment's first works, on the
-// segment's rows and state
+// segment's rows and state.  Both variants must be DECLARED on the host pass (SegK::f and the launchers name
+// them; a `!defined || >= 900` #else hides the split one from the host, which then rejects by_width's SegK
+// instantiation -- the value predicate DM_REC_NO_CLUSTERS is the right test: the host pass (0) and the sm_90+
+// pass compile the cluster kernel, the pre-sm_90 device pass the SPLIT one, and every pass sees both names.
 #if !DM_REC_NO_CLUSTERS
 template<int MAXT, int NJ>
 __global__ void __cluster_dims__(4, 1, 1) __launch_bounds__(S) rec_seg_kernel(const DecRecArgs a0, const SegRow* rows,
@@ -553,11 +556,10 @@ __global__ void __cluster_dims__(4, 1, 1) __launch_bounds__(S) rec_seg_kernel(co
     cg::cluster_group cl = cg::this_cluster();
     rec_block<MAXT, NJ, false>(seg_args(a0, r, state_off, dst, off_c, off_hv), r.n, blockIdx.x / 4, blockIdx.x % 4, sm, &cl);
 }
-#else
+#endif
+#if DM_REC_NO_CLUSTERS
 // the pre-sm_90 route (the dec_gdn_rec_seg launcher's SegK): rec_block's SPLIT instantiation over the segment's
-// arguments, exactly like rec_split_kernel beside rec_kernel.  The host pass takes the #if side (the predicate's
-// `!defined` term) and only sees rec_seg_kernel, which the launcher names; the sm_86 device pass compiles this
-// variant and SegK::f resolves to it.
+// arguments, exactly like rec_split_kernel beside rec_kernel
 template<int MAXT, int NJ>
 __global__ void __launch_bounds__(S) rec_seg_split_kernel(const DecRecArgs a0, const SegRow* rows, size_t state_off,
                                                           const SegDst* dst, size_t off_c, size_t off_hv) {
@@ -566,8 +568,8 @@ __global__ void __launch_bounds__(S) rec_seg_split_kernel(const DecRecArgs a0, c
     __shared__ RecSmem<NJ, rec_rows(MAXT), true> sm;
     rec_block<MAXT, NJ, true>(seg_args(a0, r, state_off, dst, off_c, off_hv), r.n, blockIdx.x / 4, blockIdx.x % 4, sm, nullptr);
 }
+#endif
 
-#endif  // !DM_REC_NO_CLUSTERS
 // a 4-byte cp.async into shared memory (the segment kernels gather their rows with these, all in flight together)
 __device__ __forceinline__ void cp_async4(void* dst, const void* src) {
     asm volatile("cp.async.ca.shared.global [%0], [%1], 4;" ::"r"((uint32_t) __cvta_generic_to_shared(dst)), "l"(src) : "memory");
@@ -869,10 +871,15 @@ static void by_width(int n_embd, int max_t, L launch) {
 }
 template<int MAXT, int NJ> struct RecK { static constexpr auto f = rec_kernel<MAXT, NJ>; };
 template<int MAXT, int NJ> struct SplitK { static constexpr auto f = rec_split_kernel<MAXT, NJ>; };
-#if !DM_REC_NO_CLUSTERS
-template<int MAXT, int NJ> struct SegK { static constexpr auto f = rec_seg_kernel<MAXT, NJ>; };
-#else
+// SegK must resolve to a kernel the CURRENT pass compiles: the host pass takes the cluster block's #if side
+// (rec_seg_kernel is declared, rec_seg_split_kernel is not), so DM_REC_NO_CLUSTERS's own value predicate is the
+// right test here -- on the host pass __CUDA_ARCH__ is 0, !DM_REC_NO_CLUSTERS is false, and SegK names the split
+// variant the sm_86 device pass compiles (the cluster variant's cubin symbol would be undefined otherwise:
+// 'invalid device function' at launch)
+#if DM_REC_NO_CLUSTERS
 template<int MAXT, int NJ> struct SegK { static constexpr auto f = rec_seg_split_kernel<MAXT, NJ>; };
+#else
+template<int MAXT, int NJ> struct SegK { static constexpr auto f = rec_seg_kernel<MAXT, NJ>; };
 #endif
 
 void dec_gdn_rec(const DecRecArgs& a, int n_tok, void* stream) {
