@@ -553,7 +553,21 @@ __global__ void __cluster_dims__(4, 1, 1) __launch_bounds__(S) rec_seg_kernel(co
     cg::cluster_group cl = cg::this_cluster();
     rec_block<MAXT, NJ, false>(seg_args(a0, r, state_off, dst, off_c, off_hv), r.n, blockIdx.x / 4, blockIdx.x % 4, sm, &cl);
 }
+#else
+// the pre-sm_90 route (the dec_gdn_rec_seg launcher's SegK): rec_block's SPLIT instantiation over the segment's
+// arguments, exactly like rec_split_kernel beside rec_kernel.  The host pass takes the #if side (the predicate's
+// `!defined` term) and only sees rec_seg_kernel, which the launcher names; the sm_86 device pass compiles this
+// variant and SegK::f resolves to it.
+template<int MAXT, int NJ>
+__global__ void __launch_bounds__(S) rec_seg_split_kernel(const DecRecArgs a0, const SegRow* rows, size_t state_off,
+                                                          const SegDst* dst, size_t off_c, size_t off_hv) {
+    const SegRow r = rows[blockIdx.y];
+    if (r.j != 0) return;
+    __shared__ RecSmem<NJ, rec_rows(MAXT), true> sm;
+    rec_block<MAXT, NJ, true>(seg_args(a0, r, state_off, dst, off_c, off_hv), r.n, blockIdx.x / 4, blockIdx.x % 4, sm, nullptr);
+}
 
+#endif  // !DM_REC_NO_CLUSTERS
 // a 4-byte cp.async into shared memory (the segment kernels gather their rows with these, all in flight together)
 __device__ __forceinline__ void cp_async4(void* dst, const void* src) {
     asm volatile("cp.async.ca.shared.global [%0], [%1], 4;" ::"r"((uint32_t) __cvta_generic_to_shared(dst)), "l"(src) : "memory");
@@ -788,7 +802,9 @@ __global__ void __launch_bounds__(S, 4) rec_split_seg_kernel(const DecRecArgs a0
     }
 }
 
-// alpha and beta of every (row, value head) of a window, ab_pair's sums: a block a head, a warp a row
+// alpha and beta of every (row, value head) of a window, ab_pair's sums: a block a head, a warp a row.
+// Outside the cluster guard: the host pass takes the #if side and the dec_gdn_gates launcher names it, so it
+// must be declared there (its body uses no cluster instruction; the sm_86 pass compiles it too).
 template<int NJ>
 __global__ void __launch_bounds__(128) gates_kernel(const DecRecArgs a, int n_tok, float* gates) {
     __shared__ uint4 wab[2][32 * NJ];
@@ -805,7 +821,6 @@ __global__ void __launch_bounds__(128) gates_kernel(const DecRecArgs a, int n_to
     ab_pair<NJ>(a, wab, t, lane, dt, sa, al, be);
     if (lane == 0) { gates[(size_t) t * a.h_v + gh] = al; gates[((size_t) n_tok + t) * a.h_v + gh] = be; }
 }
-#endif  // !DM_REC_NO_CLUSTERS
 
 // one warp per (token, value head): the head's four 32-value sums of squares in rank order, then norm_q8 per rank
 __global__ void __launch_bounds__(128) rec_norm_kernel(const DecRecArgs a, int T) {
@@ -854,7 +869,11 @@ static void by_width(int n_embd, int max_t, L launch) {
 }
 template<int MAXT, int NJ> struct RecK { static constexpr auto f = rec_kernel<MAXT, NJ>; };
 template<int MAXT, int NJ> struct SplitK { static constexpr auto f = rec_split_kernel<MAXT, NJ>; };
+#if !DM_REC_NO_CLUSTERS
 template<int MAXT, int NJ> struct SegK { static constexpr auto f = rec_seg_kernel<MAXT, NJ>; };
+#else
+template<int MAXT, int NJ> struct SegK { static constexpr auto f = rec_seg_split_kernel<MAXT, NJ>; };
+#endif
 
 void dec_gdn_rec(const DecRecArgs& a, int n_tok, void* stream) {
     const bool wide_dense = a.n_embd == 5120 && n_tok <= 32;
