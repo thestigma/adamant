@@ -564,7 +564,15 @@ const HcFp8Copy* hc_fp8_find(const std::string& name, int rows, int cols) {
     return &it->second;
 }
 
-bool hc_fp8_loaded() { return !hc_fp8_table().empty(); }
+bool hc_fp8_loaded() {
+#if BASALT_CUDA_CC < 89
+    // Adamant (sm_86): the E4M3 mma and the hc_fp8 read are sm_89+, and the hc_fp8_mix target is excluded --
+    // a pack's hc_fp8 table is never placed, so the FP8 weight paths below stay unreachable (the int8 copies' route)
+    return false;
+#else
+    return !hc_fp8_table().empty();
+#endif
+}
 const std::map<std::string, HcFp8Copy>& hc_fp8_all() { return hc_fp8_table(); }
 
 }  // namespace basalt::core
