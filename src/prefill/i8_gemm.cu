@@ -64,7 +64,8 @@ struct Args {
     int persist;   // the tile CTAs loop over the tiles (tile += gridDim.x): the next tile's loads under this one's stores
 };
 // the stored value of a sum: (float) sum * s_token * s_row, then added to the output (Add)
-__device__ __forceinline__ float i8_value(int acc, float sa, float sw) { return __fmul_rn(__fmul_rn((float) acc, sa), sw); }
+__device__ __forceinline__ float i8_value(int acc, float sa, float sw) {
+ return __fmul_rn(__fmul_rn((float) acc, sa), sw); }
 // two neighbouring outputs (r even) of token tk as the epilogue stores them
 __device__ __forceinline__ void i8_store2(void* dst, int64_t ld, int tk, int r, float2 v, int epi) {
     if (epi == (int) Epilogue::StoreBF16) {
