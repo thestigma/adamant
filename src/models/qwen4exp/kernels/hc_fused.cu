@@ -4,7 +4,7 @@
 // same way.  The router part reproduces kernels built WITH fast math (the MMVF GEMV and the native top-10): those
 // operations are spelled out as the flush-to-zero PTX instructions that build emits.
 #include "basalt/core/device_copy.hpp"
-#include "basalt/core/diag.hpp"
+#include "basalt/core/diag.hpp"
 #include "basalt/cuda_target.hpp"
 #include "basalt/models/qwen4exp/kernels/hc_fused.hpp"
 #include "basalt/models/qwen4exp/kernels/hc_fp8_mix.hpp"
@@ -200,7 +200,6 @@ struct HcLaunch {
 };
 
 // ---------------------------------------------------------------- primitives
-__device__ __forceinline__ unsigned smem_u32(const void* p) { return (unsigned) __cvta_generic_to_shared(p); }
 __device__ __forceinline__ unsigned smem_u32(const void* p) { return (unsigned) __cvta_generic_to_shared(p); }
 // One 16-byte piece of global memory into shared memory.  Every copy below is placed so that both sides sit on the
 // 16-byte boundary these take, which is what the weight and scale layouts were laid out for.
@@ -1877,8 +1876,7 @@ void hc_fused_set_debug(unsigned long long* dbg) {
 
 #ifdef HC_FUSED_VARIANT   // another width's build keeps its copies of these to itself
 namespace {
-#endif
-#ifdef HC_FUSED_VARIANT
+#endif#ifdef HC_FUSED_VARIANT
 }  // namespace
 #endif
 
