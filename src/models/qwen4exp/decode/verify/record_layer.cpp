@@ -82,7 +82,6 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
         const bool ple_fork = !v_.prof_on_ && pside != nullptr && v_.ev_fork_ != nullptr && v_.ev_join_ != nullptr;
         if (ple_side) {
             cudaStreamWaitEvent(cs, v_.ev_ple_join_, 0);
-            ple_open = false;
         } else {
             try {
                 if (ple_fork) {
@@ -178,7 +177,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
             // the GDN qkv+z pair kernel follows (dense_tc_pair_mask & 16): its blocks start on the SMs the read leaves
             h.next_early = read_q8 && (kernels::dense_tc_pair_mask() & 16) &&
                            !is_qsa_layer(g, l) && dec_gdn_rec_supported((int) N) && n <= kVerifySegMaxT &&
-                           dec_gdnf_mode() != 0);
+                           dec_gdnf_mode() != 0;
             // a QSA layer's query projection follows (qsaf_wide path): its blocks start with the read
             if (read_q8 && is_qsa_layer(g, l) && N == 2560 && n <= kVerifySegMaxT) {
                 const QsaState& st0 = ss.qsa_states[qsa_idx[(size_t) l]];
