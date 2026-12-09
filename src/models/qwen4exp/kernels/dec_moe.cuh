@@ -678,13 +678,14 @@ __global__ void __launch_bounds__(256, 4) dm_glue_gu1_kernel(DmGlueArgs a, Nativ
         if (tid == 0) {
             // bounded like dm_landed_wait: a lost arrival (the finish() reset racing the ring block) must
             // end the wait with the rows it has, not outlive the window's release (an unbounded spin here
-            // holds every work block and the graph behind them)
+            // holds every work block and the graph behind them). 1 s: kDmWaitLimitNs (200 s) always lost
+            // the race against the 20 s watchdog, leaving the spin untested on the failing path.
             unsigned long long t0 = 0;
             for (unsigned i = 0; dm_ld_acquire(a.ring.pub_ctr) < a.ring.pub_target; ++i) {
                 if ((i & 255u) == 0u) {
                     const unsigned long long t = dm_now();
                     if (t0 == 0) t0 = t;
-                    else if (t - t0 > kDmWaitLimitNs) break;   // the counts are lost: plan on stale rows, the host fails the window
+                    else if (t - t0 > 1000000000ull) break;   // the counts are lost: plan on stale rows, the host fails the window
                 }
                 __nanosleep(32);
             }
@@ -693,7 +694,7 @@ __global__ void __launch_bounds__(256, 4) dm_glue_gu1_kernel(DmGlueArgs a, Nativ
                 if ((i & 255u) == 0u) {
                     const unsigned long long t = dm_now();
                     if (t0 == 0) t0 = t;
-                    else if (t - t0 > kDmWaitLimitNs) break;
+                    else if (t - t0 > 1000000000ull) break;
                 }
                 __nanosleep(32);
             }
