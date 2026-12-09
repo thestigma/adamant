@@ -1054,7 +1054,17 @@ __device__ void dm_experts(DmShared& sm, const block_q8_1* __restrict__ xq, cons
         if (g != g_staged) {
             if (tid == 0) {
                 if (watch == nullptr) {
-                    while (*(volatile unsigned int*) (done + g) < (unsigned int) nrb) __nanosleep(20);
+                    // bounded: p.done-style device counters are invisible to release_gpu_waits, so an
+                    // unbounded spin here outlives the watchdog's 5 s drain (a sustained-GPU hang).
+                    unsigned long long t0 = 0;
+                    for (unsigned i = 0; *(volatile unsigned int*) (done + g) < (unsigned int) nrb; ++i) {
+                        if ((i & 255u) == 0u) {
+                            const unsigned long long t = dm_now();
+                            if (t0 == 0) t0 = t;
+                            else if (t - t0 > 1000000000ull) break;   // 1 s: inside the 20 s watchdog
+                        }
+                        __nanosleep(20);
+                    }
                     __threadfence();
                 } else if (!dm_wait_ge(*watch, &sm, done + g, (unsigned int) nrb, 1u, g, true)) {
                     sm.stop = 1;   // the window is aborted: its rows are not needed
@@ -1482,7 +1492,17 @@ __device__ int dm_experts_staged(DmStageShared& sm, int ng, const block_q8_1* __
             const int e0 = sm.start[g], e1 = sm.start[g + 1];
             if (g != g_staged) {
                 if (tid == 0) {
-                    while (*(volatile unsigned int*) (done + g) < (unsigned int) nga) __nanosleep(20);
+                    // bounded like the :1038 arm: the device done[] counter is invisible to
+                    // release_gpu_waits, so an unbounded spin outlives the watchdog's drain
+                    unsigned long long t0 = 0;
+                    for (unsigned i = 0; *(volatile unsigned int*) (done + g) < (unsigned int) nga; ++i) {
+                        if ((i & 255u) == 0u) {
+                            const unsigned long long t = dm_now();
+                            if (t0 == 0) t0 = t;
+                            else if (t - t0 > 1000000000ull) break;   // 1 s: inside the 20 s watchdog
+                        }
+                        __nanosleep(20);
+                    }
                     __threadfence();
                 }
                 __syncthreads();
