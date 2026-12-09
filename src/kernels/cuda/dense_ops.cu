@@ -489,30 +489,37 @@ __global__ void __launch_bounds__(128)
         *reinterpret_cast<float2*>(part + (warp * 16 + g) * GP_LD + 8 * j + 2 * c) = make_float2(acc[j][0], acc[j][1]);
         *reinterpret_cast<float2*>(part + (warp * 16 + g + 8) * GP_LD + 8 * j + 2 * c) = make_float2(acc[j][2], acc[j][3]);
     }
-    // publish this rank's rows, then every rank's arrival on the tile's counter; the read waits for all GP_S
-    const int64_t base = (int64_t) blockIdx.x * GP_S * GP_TT * GP_LD + (int64_t) rank * GP_TT * GP_LD;
-    for (int r = tid; r < GP_TT; r += 128)
-        for (int j = 0; j < GP_LD; ++j) scratch[base + (int64_t) r * GP_LD + j] = part[r * GP_LD + j];
+    // R1 FIX: the distributed-smem cluster (map_shared_rank) is sm_90+; the first de-cluster
+    // attempt published per-rank tiles and SPUN on an arrival counter -- but a plain grid
+    // gives NO co-residency guarantee for the GP_S ranks of one tile (clusters did), so the
+    // spin deadlocked under load: 'verify: layer 0 never rang' on the step-9 serve (the same
+    // suspect as #50/#85/#132). The reduction now uses per-element atomicAdd into a
+    // zeroed accumulator -- no inter-CTA wait at all: every rank adds its partial
+    // independently (commutative sum of all GP_S partials per element), and the LAST rank to
+    // arrive (monotonic epoch, zeroed per launch) reduces the tiles into gate/beta and
+    // self-resets the accumulator for the next launch.
+    const int64_t base = (int64_t) blockIdx.x * GP_TT * GP_LD;
+    for (int idx = tid; idx < GP_TT * GP_LD; idx += 128) {
+        const int r = idx / GP_LD, j = idx % GP_LD;
+        atomicAdd(&scratch[base + idx], part[r * GP_LD + j]);
+    }
     __threadfence();
     __shared__ unsigned done;
-    if (tid == 0) done = atomicAdd(&epoch[blockIdx.x], 1u) + 1u;
+    if (tid == 0) done = atomicAdd(&epoch[blockIdx.x], 1u) + 1u;   // arrival AFTER the adds
     __syncthreads();
-    while (done < (unsigned) GP_S) { __nanosleep(32); if (tid == 0) done = atomicAdd(&epoch[blockIdx.x], 0u); }
-    __syncthreads();
-    for (int idx = tid; idx < (GP_TT / GP_S) * GP_HV; idx += 128) {
-        const int tl = rank * (GP_TT / GP_S) + idx / GP_HV, h = idx % GP_HV;
-        float a = 0.f, b = 0.f;
-#pragma unroll
-        for (int q = 0; q < GP_S; ++q) {
-            const float* remote = scratch + (int64_t) blockIdx.x * GP_S * GP_TT * GP_LD + (int64_t) q * GP_TT * GP_LD;
-            a += __ldcg(remote + tl * GP_LD + h); b += __ldcg(remote + tl * GP_LD + GP_HV + h);
-        }
+    if (done != (unsigned) GP_S) return;
+    for (int idx = tid; idx < GP_TT * GP_HV; idx += 128) {
+        const int tl = idx / GP_HV, h = idx % GP_HV;
         const int64_t t = tile0 + tl;
         if (t >= T) continue;
+        const float a = scratch[base + (int64_t) tl * GP_LD + h];
+        const float b = scratch[base + (int64_t) tl * GP_LD + GP_HV + h];
         const float v = a + dt[h];
         gate[t * GP_HV + h] = (v > 20.0f ? v : log1pf(__expf(v))) * ssm_a[h];
         beta[t * GP_HV + h] = 1.0f / (1.0f + __expf(-b));
     }
+    // self-reset the accumulator AFTER the reduce loop's reads (one CTA per tile owns them)
+    for (int idx = tid; idx < GP_TT * GP_LD; idx += 128) scratch[base + idx] = 0.f;
 }
 
 // Block (row t, head j): j < n_head a query head, else a key/value head; one thread per head dim.
@@ -1059,7 +1066,8 @@ void gdn_gating_proj(const float* x, const uint16_t* w_ab, const float* dt, cons
     const int64_t tiles = grid.x;
     float* scratch = nullptr;
     unsigned* epoch = nullptr;
-    if (cudaMalloc(&scratch, (size_t) tiles * GP_S * GP_TT * (2 * HV + 8) * sizeof(float)) != cudaSuccess ||
+    if (cudaMalloc(&scratch, (size_t) tiles * GP_TT * (2 * HV + 8) * sizeof(float)) != cudaSuccess ||
+        cudaMemset(scratch, 0, (size_t) tiles * GP_TT * (2 * HV + 8) * sizeof(float)) != cudaSuccess ||
         cudaMalloc(&epoch, (size_t) tiles * sizeof(unsigned)) != cudaSuccess ||
         cudaMemsetAsync(epoch, 0, (size_t) tiles * sizeof(unsigned), (cudaStream_t) stream) != cudaSuccess) {
         basalt::log::error("basalt", "gdn_gating_proj: scratch allocation failed");
@@ -1083,7 +1091,8 @@ void gdn_gating_proj(const uint16_t* x, const uint16_t* w_ab, const float* dt, c
     const int64_t tiles = grid.x;
     float* scratch = nullptr;
     unsigned* epoch = nullptr;
-    if (cudaMalloc(&scratch, (size_t) tiles * GP_S * GP_TT * (2 * HV + 8) * sizeof(float)) != cudaSuccess ||
+    if (cudaMalloc(&scratch, (size_t) tiles * GP_TT * (2 * HV + 8) * sizeof(float)) != cudaSuccess ||
+        cudaMemset(scratch, 0, (size_t) tiles * GP_TT * (2 * HV + 8) * sizeof(float)) != cudaSuccess ||
         cudaMalloc(&epoch, (size_t) tiles * sizeof(unsigned)) != cudaSuccess ||
         cudaMemsetAsync(epoch, 0, (size_t) tiles * sizeof(unsigned), (cudaStream_t) stream) != cudaSuccess) {
         basalt::log::error("basalt", "gdn_gating_proj: scratch allocation failed");
