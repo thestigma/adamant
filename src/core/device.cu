@@ -61,6 +61,18 @@ int plan_sms(int ordinal) {
 }
 
 int device_count() {
+    // clamp the legacy default device stack BEFORE the primary context is created (this is the first
+    // CUDA call of every engine path): the driver-chosen default on sm_86 under CUDA 13 can exceed the
+    // VRAM headroom beside a ~20 GiB pinned arena, making a 0.2 MiB cudaMalloc fail with
+    // cudaErrorMemoryValueTooSmall while nvidia-smi still shows ~1 GiB free -- the exact
+    // 'hc8_gr_read: the partial scratch allocation failed' the rebase lane hit and the older-toolchain
+    // engine never did. 1 MiB covers every kernel's real stack need here.
+    static const bool stack_once = [] {
+        (void) cudaDeviceSetLimit(cudaLimitStackSize, 1u << 20);
+        (void) cudaGetLastError();
+        return true;
+    }();
+    (void) stack_once;
     int count = 0;
     if (cudaGetDeviceCount(&count) != cudaSuccess) {
         cudaGetLastError();
