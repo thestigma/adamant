@@ -97,12 +97,20 @@ int main(int argc, char** argv) {
     ck(cudaMemcpy(d_K, K.data(), K.size() * 4, cudaMemcpyHostToDevice), "K");
     ck(cudaMemcpy(d_V, V.data(), V.size() * 4, cudaMemcpyHostToDevice), "V");
     int32_t* d_pos = dalloc<int32_t>((size_t) T * 3);
+    // memcheck verdict (#132): q_norm/k_norm must be DEVICE pointers like every other
+    // tensor argument -- passing the host vectors' .data() gave 28865 x 'Invalid
+    // __global__ read of size 4' in attn_qk_prepare_kernel<256> at +0x900 (the y = x *
+    // inv * q_norm[d] load), surfacing later as 'prepare: an illegal memory access'.
+    float* d_qn = dalloc<float>(HD);
+    float* d_kn = dalloc<float>(HD);
+    ck(cudaMemcpy(d_qn, qn.data(), HD * 4, cudaMemcpyHostToDevice), "qn");
+    ck(cudaMemcpy(d_kn, kn.data(), HD * 4, cudaMemcpyHostToDevice), "kn");
     k::RopeSpec rope;
     rope.rot = 2;
     rope.theta = 1e7f;
     std::vector<int32_t> pos((size_t) T * 3, 0);
     ck(cudaMemcpy(d_pos, pos.data(), pos.size() * 4, cudaMemcpyHostToDevice), "pos");
-    k::attn_qk_prepare(d_qf, d_K, d_V, qn.data(), kn.data(), 1e-6f, rope, d_pos, T, NH, NKV, d_qo, nullptr, nullptr, 0,
+    k::attn_qk_prepare(d_qf, d_K, d_V, d_qn, d_kn, 1e-6f, rope, d_pos, T, NH, NKV, d_qo, nullptr, nullptr, 0,
                        nullptr, 256, true, 0, nullptr, q8);
     ck(cudaDeviceSynchronize(), "prepare");
 
