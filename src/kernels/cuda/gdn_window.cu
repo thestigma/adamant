@@ -498,10 +498,19 @@ __device__ __forceinline__ void rec_block(const DecRecArgs& a, int T, int head, 
 // RecK::f names the CLUSTER variants even on sm_86 -- guarded on the pass-independent
 // BASALT_CUDA_CC (the rec_seg_split_kernel rule at the SegK note) or the launch resolves to no
 // device image -> 'dec_gdn_rec: invalid device function' on the first serve load (step 9).
+// The pre-sm_90 rec_kernel/rec_tree32_kernel SPLIT instantiations at FILE scope under the
+// pass-independent #if BASALT_CUDA_CC < 90. The step-9 serve load ('dec_gdn_rec: invalid
+// device function') proved the old placements compiled NO image on any pass: under
+// #if !DM_REC_NO_CLUSTERS the CUDA-13 DEVICE pass skips the body (defined() TRUE + >=900
+// FALSE, probe line 205), and inside the #ifndef FZ_DEV_ONLY host region the DEVICE pass
+// never enters the region at all. CC-exclusive guards give every name exactly one
+// definition per pass on every build (sm_86: this block; sm_90+: the cluster block under
+// #if BASALT_CUDA_CC >= 90 below) -- both passes parse it, and the host-only region's
+// RecK::f template-id then instantiates it on the host pass (stub) while the sm_86 device
+// pass compiles the body (image). The SPLIT instantiation is the de-clustered route
+// (x/4 = row, x%4 = rank quarter, RecSmem<...,true> -- rec_split_kernel's geometry beside
+// us), so the launchers' mapped_heads*4 grid never races on one head range.
 #if BASALT_CUDA_CC < 90
-// The launchers' grid is mapped_heads*4 CTAs (the cluster layout: x/4 = row, x%4 = rank); without
-// cluster communication each rank takes its own quarter via the SPLIT instantiation of rec_block
-// (exactly rec_split_kernel's geometry beside us), so the four ranks never race on one head range.
 template<int MAXT, int NJ>
 __global__ void __launch_bounds__(S) rec_kernel(const DecRecArgs a, int T) {
     __shared__ RecSmem<NJ, rec_rows(MAXT), true> sm;
@@ -513,8 +522,9 @@ __global__ void __launch_bounds__(S) rec_tree32_kernel(const DecRecArgs a, int T
     auto& sm = *reinterpret_cast<RecSmem<NJ, 32, true>*>(dyn_smem);
     rec_block<32, NJ, true>(a, T, blockIdx.x / 4, blockIdx.x % 4, sm, nullptr);
 }
-#else
-#if !DM_REC_NO_CLUSTERS
+#endif
+
+#if BASALT_CUDA_CC >= 90
 template<int MAXT, int NJ>
 __global__ void __cluster_dims__(4, 1, 1) __launch_bounds__(S) rec_kernel(const DecRecArgs a, int T) {
     __shared__ RecSmem<NJ, rec_rows(MAXT)> sm;
@@ -528,7 +538,6 @@ __global__ void __cluster_dims__(4, 1, 1) __launch_bounds__(S) rec_tree32_kernel
     cg::cluster_group cl = cg::this_cluster();
     rec_block<32, NJ, false>(a, T, blockIdx.x / 4, blockIdx.x % 4, sm, &cl);
 }
-#endif  // !DM_REC_NO_CLUSTERS
 #endif  // BASALT_CUDA_CC
 
 template<int MAXT, int NJ>
@@ -536,6 +545,55 @@ __global__ void __launch_bounds__(S) rec_split_kernel(const DecRecArgs a, int T)
     __shared__ RecSmem<NJ, rec_rows(MAXT), true> sm;
     rec_block<MAXT, NJ, true>(a, T, blockIdx.x / 4, blockIdx.x % 4, sm, nullptr);
 }
+
+// Force instantiation of every template-id the launchers name (the #52 LNK2019 lesson, driven
+// home by the step-9 serve load 'dec_gdn_rec: invalid device function'): RecK/RecTreeK live in
+// the host-only region, so their 'static constexpr auto f = rec_kernel<MAXT, NJ>' instantiates
+// the __global__ template on the HOST PASS ONLY -- the device pass emitted no stub and the
+// cubin no image. These file-scope directives run on BOTH passes: the sm_86 device pass
+// compiles the #if BASALT_CUDA_CC < 90 SPLIT bodies above into the cubin, the host pass its
+// launch stubs, and every instantiation the launcher lambdas can reach is covered
+// (by_width/by_rows: MAXT x NJ in {2,4,8,16} x {8,10,20}; wide-dense: rec_tree32_kernel<20>,
+// whose smem sizeof the launcher takes from the SAME layout the CC<90 body uses).
+// The #52 LNK2019 root cause, now fully coherent: a __global__ template whose ONLY reference is
+// inside the host-only #if !defined(__CUDA_ARCH__) region (RecK/SegK/SplitK::f initializers) is
+// instantiated on the HOST pass -- which emits a stub ONLY if the device pass also instantiated
+// the same template-id. The device pass takes the #else side of #if !DM_REC_NO_CLUSTERS (FALSE
+// there, probe line 205), so EVERY family member defined under that predicate -- rec_kernel,
+// rec_tree32_kernel AND rec_seg_kernel -- had no device instantiation and launched 'invalid
+// device function' (dec_gdn_rec on the first serve load; dec_gdn_rec_seg on #52). The
+// pass-independent #if BASALT_CUDA_CC < 90 SPLIT definitions (the committed fix) cover
+// rec_kernel/rec_tree32_kernel/rec_seg_split_kernel; these file-scope directives force BOTH
+// passes to instantiate every template-id by_width/by_rows can reach, so each name gets its
+// stub (host) + image (device) on every build.
+template __global__ void rec_split_kernel<2, 8>(const DecRecArgs, int);
+template __global__ void rec_split_kernel<4, 8>(const DecRecArgs, int);
+template __global__ void rec_split_kernel<8, 8>(const DecRecArgs, int);
+template __global__ void rec_split_kernel<16, 8>(const DecRecArgs, int);
+template __global__ void rec_split_kernel<2, 10>(const DecRecArgs, int);
+template __global__ void rec_split_kernel<4, 10>(const DecRecArgs, int);
+template __global__ void rec_split_kernel<8, 10>(const DecRecArgs, int);
+template __global__ void rec_split_kernel<16, 10>(const DecRecArgs, int);
+template __global__ void rec_split_kernel<2, 20>(const DecRecArgs, int);
+template __global__ void rec_split_kernel<4, 20>(const DecRecArgs, int);
+template __global__ void rec_split_kernel<8, 20>(const DecRecArgs, int);
+template __global__ void rec_split_kernel<16, 20>(const DecRecArgs, int);
+#if BASALT_CUDA_CC < 90
+#define INSTANTIATE_REC(NJ) \
+    template __global__ void rec_kernel<2, NJ>(const DecRecArgs, int); \
+    template __global__ void rec_kernel<4, NJ>(const DecRecArgs, int); \
+    template __global__ void rec_kernel<8, NJ>(const DecRecArgs, int); \
+    template __global__ void rec_kernel<16, NJ>(const DecRecArgs, int); \
+    template __global__ void rec_tree32_kernel<NJ>(const DecRecArgs, int); \
+    template __global__ void rec_seg_split_kernel<2, NJ>(const SegRow*, size_t, const SegDst*, size_t, size_t); \
+    template __global__ void rec_seg_split_kernel<4, NJ>(const SegRow*, size_t, const SegDst*, size_t, size_t); \
+    template __global__ void rec_seg_split_kernel<8, NJ>(const SegRow*, size_t, const SegDst*, size_t, size_t); \
+    template __global__ void rec_seg_split_kernel<16, NJ>(const SegRow*, size_t, const SegDst*, size_t, size_t);
+INSTANTIATE_REC(8)
+INSTANTIATE_REC(10)
+INSTANTIATE_REC(20)
+#undef INSTANTIATE_REC
+#endif
 
 // A segment's arguments: its state, its window rows and, with `dst`, its own sequence's rows
 __device__ __forceinline__ DecRecArgs seg_args(const DecRecArgs& a0, const SegRow& r, size_t state_off, const SegDst* dst,
