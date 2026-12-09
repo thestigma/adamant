@@ -654,25 +654,6 @@ INSTANTIATE_REC(20)
 #undef INSTANTIATE_REC
 #endif
 
-// R13 again, one member late: gates_kernel<8/10/20> is named only by the host-only
-// dec_gdn_gates launcher, so no device pass instantiated it -> 'dec_gdn_gates: invalid
-// device function' in #52. The kernel sits OUTSIDE the CC guards, so its directives do
-// too (mirroring the launcher's three n_embd arms).
-template __global__ void gates_kernel<8>(const DecRecArgs, int, float*);
-template __global__ void gates_kernel<10>(const DecRecArgs, int, float*);
-template __global__ void gates_kernel<20>(const DecRecArgs, int, float*);
-
-// Same R13 class, the two segment-pair templates: seg_conv_kernel / rec_split_seg_kernel
-// are named only by the host-only dec_gdn_rec_seg_split launcher (max_n arms 2/4/8/16).
-template __global__ void seg_conv_kernel<2>(const DecRecArgs, const SegRow*, size_t, const SegDst*, size_t, size_t, const float*, int);
-template __global__ void seg_conv_kernel<4>(const DecRecArgs, const SegRow*, size_t, const SegDst*, size_t, size_t, const float*, int);
-template __global__ void seg_conv_kernel<8>(const DecRecArgs, const SegRow*, size_t, const SegDst*, size_t, size_t, const float*, int);
-template __global__ void seg_conv_kernel<16>(const DecRecArgs, const SegRow*, size_t, const SegDst*, size_t, size_t, const float*, int);
-template __global__ void rec_split_seg_kernel<2>(const DecRecArgs, const SegRow*, size_t, const SegDst*, size_t, size_t, const float*, int);
-template __global__ void rec_split_seg_kernel<4>(const DecRecArgs, const SegRow*, size_t, const SegDst*, size_t, size_t, const float*, int);
-template __global__ void rec_split_seg_kernel<8>(const DecRecArgs, const SegRow*, size_t, const SegDst*, size_t, size_t, const float*, int);
-template __global__ void rec_split_seg_kernel<16>(const DecRecArgs, const SegRow*, size_t, const SegDst*, size_t, size_t, const float*, int);
-
 // a 4-byte cp.async into shared memory (the segment kernels gather their rows with these, all in flight together)
 __device__ __forceinline__ void cp_async4(void* dst, const void* src) {
     asm volatile("cp.async.ca.shared.global [%0], [%1], 4;" ::"r"((uint32_t) __cvta_generic_to_shared(dst)), "l"(src) : "memory");
@@ -947,6 +928,27 @@ __global__ void __launch_bounds__(128) rec_norm_kernel(const DecRecArgs a, int T
         norm_q8(a, t, head, nvl, r, lane, oc[r], ss, a.gamma[32 * r + lane], a.z[base + 32 * r]);
 }
 
+// R13 again, three members late: gates_kernel<8/10/20>, seg_conv_kernel<2/4/8/16> and
+// rec_split_seg_kernel<2/4/8/16> are named ONLY by the host-only dec_gdn_gates /
+// dec_gdn_rec_seg_split launchers, so no device pass instantiated them -> 'invalid device
+// function' (#52). Directives sit after every definition, inside the anonymous namespace
+// (file-scope directives after the namespace closes = 'not a template name in the current
+// scope'), and outside the CC guards exactly like the kernels themselves.
+template __global__ void gates_kernel<8>(const DecRecArgs, int, float*);
+template __global__ void gates_kernel<10>(const DecRecArgs, int, float*);
+template __global__ void gates_kernel<20>(const DecRecArgs, int, float*);
+
+// Same R13 class, the two segment-pair templates: seg_conv_kernel / rec_split_seg_kernel
+// are named only by the host-only dec_gdn_rec_seg_split launcher (max_n arms 2/4/8/16).
+template __global__ void seg_conv_kernel<2>(const DecRecArgs, const SegRow*, size_t, const SegDst*, size_t, size_t, const float*, int);
+template __global__ void seg_conv_kernel<4>(const DecRecArgs, const SegRow*, size_t, const SegDst*, size_t, size_t, const float*, int);
+template __global__ void seg_conv_kernel<8>(const DecRecArgs, const SegRow*, size_t, const SegDst*, size_t, size_t, const float*, int);
+template __global__ void seg_conv_kernel<16>(const DecRecArgs, const SegRow*, size_t, const SegDst*, size_t, size_t, const float*, int);
+template __global__ void rec_split_seg_kernel<2>(const DecRecArgs, const SegRow*, size_t, const SegDst*, size_t, size_t, const float*, int);
+template __global__ void rec_split_seg_kernel<4>(const DecRecArgs, const SegRow*, size_t, const SegDst*, size_t, size_t, const float*, int);
+template __global__ void rec_split_seg_kernel<8>(const DecRecArgs, const SegRow*, size_t, const SegDst*, size_t, size_t, const float*, int);
+template __global__ void rec_split_seg_kernel<16>(const DecRecArgs, const SegRow*, size_t, const SegDst*, size_t, size_t, const float*, int);
+
 }  // namespace
 
 #ifndef FZ_DEV_ONLY   // host side: another translation unit (the mid chain) takes only the device code
@@ -1080,6 +1082,9 @@ void dec_gdn_rec_norm(const DecRecArgs& a, int n_tok, void* stream) {
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) { basalt::log::error("basalt", "dec_gdn_rec_norm: %s", cudaGetErrorString(e)); std::exit(1); }
 }
+
+
+
 
 #endif   // !defined(__CUDA_ARCH__)
 #endif
