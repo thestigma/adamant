@@ -185,7 +185,20 @@ __device__ void hc8_down(const Hc8Gr& p, int c, int grp) {
         const unsigned target = ((__ldcg(&p.done[row]) / gridDim.x) + 1u) * gridDim.x;
         __threadfence();
         atomicAdd(&p.done[row], 1u);
-        while (__ldcg(&p.done[row]) < target) __nanosleep(64);
+        // bounded: a plain grid never guarantees the row's other z/grp CTAs are co-resident, and no host
+        // release word reaches p.done -- an unbounded spin here outlives the window and wedges the GPU.
+        // Past the bound the row proceeds with the partials it has (the host fails the window on the
+        // resulting mismatch instead of ending the engine without a CUDA teardown).
+        unsigned long long t0 = 0;
+        for (unsigned i = 0; __ldcg(&p.done[row]) < target; ++i) {
+            if ((i & 255u) == 0u) {
+                unsigned long long t;
+                asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
+                if (t0 == 0) t0 = t;
+                else if (t - t0 > 1000000000ull) break;   // 1 s: well past a healthy arrival, inside the 20 s watchdog
+            }
+            __nanosleep(64);
+        }
     }
     __syncthreads();
     for (int i = threadIdx.x; i < DOWN_ROWS * TT; i += DOWN_THREADS) {
