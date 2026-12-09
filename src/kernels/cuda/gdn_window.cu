@@ -578,22 +578,6 @@ template __global__ void rec_split_kernel<2, 20>(const DecRecArgs, int);
 template __global__ void rec_split_kernel<4, 20>(const DecRecArgs, int);
 template __global__ void rec_split_kernel<8, 20>(const DecRecArgs, int);
 template __global__ void rec_split_kernel<16, 20>(const DecRecArgs, int);
-#if BASALT_CUDA_CC < 90
-#define INSTANTIATE_REC(NJ) \
-    template __global__ void rec_kernel<2, NJ>(const DecRecArgs, int); \
-    template __global__ void rec_kernel<4, NJ>(const DecRecArgs, int); \
-    template __global__ void rec_kernel<8, NJ>(const DecRecArgs, int); \
-    template __global__ void rec_kernel<16, NJ>(const DecRecArgs, int); \
-    template __global__ void rec_tree32_kernel<NJ>(const DecRecArgs, int); \
-    template __global__ void rec_seg_split_kernel<2, NJ>(const SegRow*, size_t, const SegDst*, size_t, size_t); \
-    template __global__ void rec_seg_split_kernel<4, NJ>(const SegRow*, size_t, const SegDst*, size_t, size_t); \
-    template __global__ void rec_seg_split_kernel<8, NJ>(const SegRow*, size_t, const SegDst*, size_t, size_t); \
-    template __global__ void rec_seg_split_kernel<16, NJ>(const SegRow*, size_t, const SegDst*, size_t, size_t);
-INSTANTIATE_REC(8)
-INSTANTIATE_REC(10)
-INSTANTIATE_REC(20)
-#undef INSTANTIATE_REC
-#endif
 
 // A segment's arguments: its state, its window rows and, with `dst`, its own sequence's rows
 __device__ __forceinline__ DecRecArgs seg_args(const DecRecArgs& a0, const SegRow& r, size_t state_off, const SegDst* dst,
@@ -648,6 +632,22 @@ __global__ void __launch_bounds__(S) rec_seg_split_kernel(const DecRecArgs a0, c
     __shared__ RecSmem<NJ, rec_rows(MAXT), true> sm;
     rec_block<MAXT, NJ, true>(seg_args(a0, r, state_off, dst, off_c, off_hv), r.n, blockIdx.x / 4, blockIdx.x % 4, sm, nullptr);
 }
+#endif
+#if BASALT_CUDA_CC < 90
+#define INSTANTIATE_REC(NJ) \
+    template __global__ void rec_kernel<2, NJ>(const DecRecArgs, int); \
+    template __global__ void rec_kernel<4, NJ>(const DecRecArgs, int); \
+    template __global__ void rec_kernel<8, NJ>(const DecRecArgs, int); \
+    template __global__ void rec_kernel<16, NJ>(const DecRecArgs, int); \
+    template __global__ void rec_tree32_kernel<NJ>(const DecRecArgs, int); \
+    template __global__ void rec_seg_split_kernel<2, NJ>(const DecRecArgs, const SegRow*, size_t, const SegDst*, size_t, size_t); \
+    template __global__ void rec_seg_split_kernel<4, NJ>(const DecRecArgs, const SegRow*, size_t, const SegDst*, size_t, size_t); \
+    template __global__ void rec_seg_split_kernel<8, NJ>(const DecRecArgs, const SegRow*, size_t, const SegDst*, size_t, size_t); \
+    template __global__ void rec_seg_split_kernel<16, NJ>(const DecRecArgs, const SegRow*, size_t, const SegDst*, size_t, size_t);
+INSTANTIATE_REC(8)
+INSTANTIATE_REC(10)
+INSTANTIATE_REC(20)
+#undef INSTANTIATE_REC
 #endif
 
 // a 4-byte cp.async into shared memory (the segment kernels gather their rows with these, all in flight together)
