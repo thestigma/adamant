@@ -392,7 +392,12 @@ __device__ __forceinline__ void rec_block(const DecRecArgs& a, int T, int head, 
                 o_col = fmaf(dot128(sm.kn[t], sm.qn[t]), dt_val, exp_g * o_col);
                 const float oc = o_col * rsqrtf((float) S);
                 if constexpr (SPLIT) {
-                    a.o[(size_t) t * value_dim + head * S + col] = oc;
+                    // step-9 memcheck GOLD: the sm_90 reference rec_kernel is NON-SPLIT (never
+                    // writes a.o), so record_gdn's pair_ok/pk_z/gdnf-else arms legitimately leave
+                    // ra.o null; the sm_86 SPLIT re-derivation dereferenced it -> 'Access to
+                    // 0x4080' sticky illegal access -> 'verify: layer 0 never rang'. Same
+                    // null-tolerance as the a.y/a.y16 guards beside it.
+                    if (a.o) a.o[(size_t) t * value_dim + head * S + col] = oc;
                 } else {
                     const float sq_part = sq32(oc);
                     sm.oc[t][lane] = oc;
@@ -424,7 +429,7 @@ __device__ __forceinline__ void rec_block(const DecRecArgs& a, int T, int head, 
             const float oc = (sm.red_o[0][lane] + sm.red_o[1][lane] + sm.red_o[2][lane] + sm.red_o[3][lane]) *
                              rsqrtf((float) S);
             if constexpr (SPLIT) {
-                a.o[(size_t) t * value_dim + head * S + col] = oc;
+                if (a.o) a.o[(size_t) t * value_dim + head * S + col] = oc;   // step-9 null guard (see above)
             } else {
                 const float sq_part = sq32(oc);
                 sm.oc[t][lane] = oc;
