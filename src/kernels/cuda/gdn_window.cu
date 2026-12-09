@@ -606,7 +606,11 @@ __device__ __forceinline__ DecRecArgs seg_args(const DecRecArgs& a0, const SegRo
 
 // rec_kernel over a segmented window: cluster row y is a window row, of which only a segment's first works, on the
 // segment's rows and state.
-#if !DM_REC_NO_CLUSTERS
+#if BASALT_CUDA_CC >= 90   // CC mirror of rec_seg_split_kernel's #if CC<90 -- the
+                           // pass-dependent #if !DM_REC_NO_CLUSTERS is FALSE on the CUDA-13
+                           // device pass (probe line 205), so a body under it gets no sm_90+
+                           // instantiation either: the same no-image gap as the rec_* pair,
+                           // now closed for the last member of the recurrence family.
 template<int MAXT, int NJ>
 __global__ void __cluster_dims__(4, 1, 1) __launch_bounds__(S) rec_seg_kernel(const DecRecArgs a0, const SegRow* rows,
                                                                               size_t state_off, const SegDst* dst,
@@ -617,7 +621,7 @@ __global__ void __cluster_dims__(4, 1, 1) __launch_bounds__(S) rec_seg_kernel(co
     cg::cluster_group cl = cg::this_cluster();
     rec_block<MAXT, NJ, false>(seg_args(a0, r, state_off, dst, off_c, off_hv), r.n, blockIdx.x / 4, blockIdx.x % 4, sm, &cl);
 }
-#endif
+#endif  // BASALT_CUDA_CC >= 90
 // the pre-sm_90 route (the dec_gdn_rec_seg launcher's SegK): rec_block's SPLIT instantiation over the segment's
 // arguments, exactly like rec_split_kernel beside rec_kernel.  Guarded on the pass-independent BASALT_CUDA_CC
 // (NOT DM_REC_NO_CLUSTERS, whose value differs per pass): the host pass must compile the definition into the
