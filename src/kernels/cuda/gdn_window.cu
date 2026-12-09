@@ -784,7 +784,13 @@ __global__ void __launch_bounds__(S, 4) rec_split_seg_kernel(const DecRecArgs a0
     const DecRecArgs a = seg_args(a0, r, state_off, dst, off_c, off_hv);
     const int T = r.n, head = blockIdx.x / 4, rank = blockIdx.x % 4;
     const int rg = threadIdx.x / 32, lane = threadIdx.x % 32, tid = threadIdx.x;
-    const int col = rank * 32 + lane, gh = head, qh = head % a.h_k;
+    const int col = rank * 32 + lane;
+    // R13-adjacent fix (#52's memcheck 'Invalid __global__ write' x7394 at +0x8d00): the
+    // grid is (h_v * 4) for the four rank columns, so `head` exceeds h_v -- the cluster
+    // rec_block's head_map SPLIT branch maps it back: gh = (head/nk)*h_k + k0 + head%nk.
+    // Without the division gh reached 191: OOB reads/writes of gates, ssm_a, conv_w and
+    // the state rows for every segment row.
+    const int qh = head % a.h_k, gh = (head / a.h_k) * a.h_k + a.k0 + qh;
     const int qk = S * a.h_k, value_dim = S * a.h_v, C = a.C;
     float s[RPG];
     const float* base = a.state + ((size_t) (rg * RPG) * a.h_v + gh) * S + col;
@@ -1084,7 +1090,8 @@ void dec_gdn_rec_norm(const DecRecArgs& a, int n_tok, void* stream) {
 }
 
 
-
+
+
 
 #endif   // !defined(__CUDA_ARCH__)
 #endif
