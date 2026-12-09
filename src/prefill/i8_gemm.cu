@@ -155,6 +155,13 @@ __global__ void __launch_bounds__(C::NT, 1) gemm_kernel(const Args p) {
         }
         const int i = u / kps;
         kt = u - i * kps;
+        // R8 AUDIT 2026-12-09 (racecheck-cleared, so a logic bug): i is the k-CHUNK index
+        // (u / kps), NOT the persistent tile round -- the reference's own comment says
+        // 'which is i % row_tiles if split-K ever runs here', i.e. i % row_tiles would be
+        // the round only under a different enumeration. The non-persistent b = blockIdx.x
+        // and nst = kps match the reference exactly (one piece, all k_tiles); the T>=24
+        // (tok_tiles > 1) mechanism is therefore NOT here -- next bisect: splits=1 +
+        // sk.ctas=0 + BASALT_I8_RASTER=1 at T=100 per exactness term.
         const int b = p.persist ? (int) blockIdx.x + i * (int) gridDim.x : (int) blockIdx.x;
         const int split = b / p.tiles;
         const int tile = b - split * p.tiles;
