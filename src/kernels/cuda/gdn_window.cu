@@ -670,9 +670,10 @@ __device__ __forceinline__ void cp_async_wait() {
 // parent rows are read by index.
 template<int MAXT>
 struct SegConvSmem {
-    float x[2][MAXT][S];
-    float part[2][MAXT][RG];
-};
+    float x[2][32][S];      // #52 memcheck: the SPLIT pair's MAXT-sized static smem took t < T = r.n <=
+    float part[2][32][RG];  // max_n = 16 cp_async4 writes -> rows past MAXT=2 spilled OOB. The cluster
+};                          // rec_seg_kernel's contract is 32 rows (dynamic RecSmem<NJ, 32>); MAXT stays
+                            // the unroll bound of the conv/tre32 loops, not a buffer size.
 template<int MAXT>
 __global__ void __launch_bounds__(S) seg_conv_kernel(const DecRecArgs a0, const SegRow* rows, size_t state_off,
                                                      const SegDst* dst, size_t off_c, size_t off_hv, const float* gates,
@@ -768,11 +769,11 @@ __global__ void __launch_bounds__(S) seg_conv_kernel(const DecRecArgs a0, const 
 // segment row y, on the normalized q/k and conv'd v seg_conv_kernel left in h and the gates of dec_gdn_gates.  The
 // state is loaded before the wait; one barrier a chain row (the reductions alternate between two buffers).
 template<int MAXT>
-struct SegRecSmem {
-    float qn[MAXT][S], kn[MAXT][S];
-    float v[MAXT][32];
+struct SegRecSmem {   // 32 rows like SegConvSmem: t < T = r.n <= kDecMaxT=16 writes qn/kn/v/g/b past
+    float qn[32][S], kn[32][S];   // the static MAXT=2/8 sizes (the sm_90 pair's dynamic RecSmem<NJ,32>)
+    float v[32][32];
     float red_kv[2][RG][32], red_o[2][RG][32];
-    float g[MAXT], b[MAXT], gt[MAXT];
+    float g[32], b[32], gt[32];
 };
 template<int MAXT>
 __global__ void __launch_bounds__(S, 4) rec_split_seg_kernel(const DecRecArgs a0, const SegRow* rows, size_t state_off,
