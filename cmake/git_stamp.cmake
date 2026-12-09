@@ -1,6 +1,12 @@
 # Writes OUT with the checkout's short commit as BASALT_BENCH_GIT and whether tracked files differ from it as
 # BASALT_BENCH_DIRTY.  The file is only rewritten when the commit
 # changed, so an unchanged build recompiles nothing.
+if(NOT EXISTS ${SRC}/.git)
+  # a source MIRROR without .git (the rebase build tree): 'git status' outside a repo walks up the
+  # drive and can hang the build at '[1/12] Refreshing the commit stamp' -- stamp 'unknown' directly
+  set(_git unknown)
+  set(_dirty 0)
+else()
 execute_process(COMMAND git -C ${SRC} rev-parse --short=10 HEAD
                 OUTPUT_VARIABLE _git OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
 if(NOT _git)
@@ -12,6 +18,7 @@ if(_dirty)
   set(_dirty 1)
 else()
   set(_dirty 0)
+endif()
 endif()
 set(_text "#define BASALT_BENCH_GIT \"${_git}\"\n#define BASALT_BENCH_DIRTY ${_dirty}\n")
 set(_old "")
