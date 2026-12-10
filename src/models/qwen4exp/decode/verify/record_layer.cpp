@@ -256,8 +256,9 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
             if (qsa0 < 0 && is_qsa_layer(g, q)) qsa0 = q;
             if (lazy0 < 0 && lazy_layer(q)) lazy0 = q;
         }
-        basalt::log::error("basalt verify", "shape: NE %d K %d glue %s tags %s vram %d rings %d | first QSA layer %d, first lazy layer %d",
-                          NE, (int) K, glue_on ? "on" : "off", v_.dm_->tags ? "on" : "off", v_.dm_->vram, v_.dm_->rings, qsa0, lazy0);
+        basalt::log::error("basalt verify", "shape: NE %d K %d glue %s tags %s vram %d rings %d warm %s rq %s | first QSA layer %d, first lazy layer %d",
+                          NE, (int) K, glue_on ? "on" : "off", v_.dm_->tags ? "on" : "off", v_.dm_->vram, v_.dm_->rings,
+                          v_.dm_->warm ? "on" : "off", v_.dm_->rq ? "on" : "off", qsa0, lazy0);
     }
     // the read's router items also dot the shared expert's gate input and write its q8_1 rows: its side branch is
     // its three projections (gate and up side by side), and post's combine applies the gate
