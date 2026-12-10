@@ -340,6 +340,12 @@ __device__ __forceinline__ unsigned dm_ld_acquire(const unsigned* p) {
     return v;
 }
 
+__device__ __forceinline__ unsigned long long dm_now() {
+    unsigned long long t;
+    asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
+    return t;
+}
+
 // the layer's landed word, read at the kernel's start (`have`) and spun on only while it is short of `need`
 __device__ __forceinline__ void dm_landed_read(const DmGlueArgs& a, unsigned& need, unsigned& have) {
     if (a.landed == nullptr) return;
@@ -958,12 +964,6 @@ struct DmWatch {
     int layer = 0, n_tok = 0, n = 0;
     const int32_t* hdr_ids = nullptr;                      // the device copy of the ring's ids (the record's checksum)
 };
-
-__device__ __forceinline__ unsigned long long dm_now() {
-    unsigned long long t;
-    asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
-    return t;
-}
 
 // The first block to give up raises the abort word and writes the record: reason (1 a wait past kDmWaitLimitNs,
 // 2 a group of more entries than tokens, 3 released by the host), ring, layer, tokens, block, phase (1 a down wait,
