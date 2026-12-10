@@ -120,8 +120,9 @@ bool Verifier::dm_init(std::string& err) {
               cudaMalloc((void**) &d->vsync, (kDmCap + 1) * 4) == cudaSuccess &&
               cudaMemset(d->vsync, 0, (kDmCap + 1) * 4) == cudaSuccess &&
               cudaMalloc(&d->xq_pub, d->xq_stride) == cudaSuccess &&
-              cudaMalloc((void**) &d->pub, (size_t) d->rings * 16) == cudaSuccess &&
-              cudaMemset(d->pub, 0, (size_t) d->rings * 16) == cudaSuccess &&
+              mapped((size_t) d->rings * 16, (void**) &d->h_pub, (void**) &d->pub) &&   // the step-9: the
+              // ring doorbell array was device-only (cudaMalloc) like cseen -- same releasability/
+              // visibility blind spot (Qwen4Max 6.4 generalized).
               mapped(4, (void**) &d->h_cseen, (void**) &d->cseen) &&   // the step-9 Qwen4Max 6.4: the
               // combine's cseen mark was a device-only cudaMalloc word -- release_gpu_waits could not
               // reach it and the host could not dump it without a D2H. Mapped now: releasable,

@@ -27,6 +27,8 @@ bool Verifier::dm_begin(std::string& err, DecodeGaps* gm) {
     *(volatile uint32_t*) (dm_->h_w + 60) = 0;
     *(volatile uint32_t*) dm_->h_cseen = 0;   // the step-9 6.4: cseen resets per window (it never did --
                                                // an orphan commit's stop compare saw the PREVIOUS window's marks)
+    for (int64_t i = 0; i < dm_->rings; ++i)   // the step-9: the doorbell array resets per window too
+        *(volatile uint32_t*) (dm_->h_pub + i * 4) = 0;
     for (int i = 0; i < 10; ++i)   // the step-9 progress strip: unambiguous per-window words (Qwen4Max 6.6)
         *(volatile uint32_t*) (dm_->h_strip + i) = 0;
     if (dm_->tag && dm_->tag_dirty) {   // a released window left rows written: back to unwritten

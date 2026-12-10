@@ -72,6 +72,9 @@ bool Verifier::release_gpu_waits(int timeout_ms) {
         *(volatile uint32_t*) (dm_->h_w + 60) = UINT32_MAX;   // the release word the combine polls with further peers
         if (dm_->h_cseen != nullptr)                           // the step-9 6.4: the lazy commit's tier_wait
             *(volatile uint32_t*) dm_->h_cseen = UINT32_MAX;   // gate -- now reachable from the host
+        if (dm_->h_pub != nullptr)                             // the step-9: every ring's doorbell word
+            for (int64_t i = 0; i < dm_->rings; ++i)           // (mode-1's a.pub poll, kWaitRingPub arms)
+                *(volatile uint32_t*) (dm_->h_pub + i * 4) = UINT32_MAX;   // fall through at once
         for (DecMoe::XPeer& x : dm_->xp) {
             *(volatile uint32_t*) (x.h_w + 0) = UINT32_MAX;
             *(volatile uint32_t*) (x.h_w + 16) = UINT32_MAX;

@@ -382,7 +382,10 @@ __device__ void dm_glue_ring_pub(const DmRouteArgs& a, const void* xq, int tid, 
         // arrival can be lost to the finish() reset race; a 5 s break fails the window with the abort
         // word set (window_intact names it) instead of the silent 20 s watchdog
         unsigned long long t0 = 0;
-        for (unsigned i = 0; dm_ld_acquire(a.pub_ctr + 2) == 0u; ++i) {
+        // the step-9 (pub mapped + release): accept the watchdog's UINT32_MAX explicitly -- a
+        // released window must never spin on an arrival that will not come (0 == false for MAX
+        // is accidental; the 0xffffffff test names the intent and survives a future reset change).
+        for (unsigned i = 0; (a.pub_ctr != nullptr && *(volatile uint32_t*)(a.pub_ctr + 2) != 0xffffffffu) && dm_ld_acquire(a.pub_ctr + 2) == 0u; ++i) {
             if ((i & 127u) == 0u) {
                 const unsigned long long t = dm_now();
                 if (t0 == 0) t0 = t;
@@ -402,7 +405,7 @@ __device__ void dm_glue_ring_pub(const DmRouteArgs& a, const void* xq, int tid, 
     if (tid == 0) {
         // the step-9 bound (the consult's §7.4: latent on every build where the glue path runs, sm_89 included)
         unsigned long long t0 = 0;
-        for (unsigned i = 0; dm_ld_acquire(a.pub_ctr) < a.pub_target; ++i) {
+        for (unsigned i = 0; *(volatile uint32_t*) a.pub_ctr != 0xffffffffu && dm_ld_acquire(a.pub_ctr) < a.pub_target; ++i) {
             if ((i & 127u) == 0u) {
                 const unsigned long long t = dm_now();
                 if (t0 == 0) t0 = t;
@@ -421,7 +424,7 @@ __device__ void dm_glue_ring_pub(const DmRouteArgs& a, const void* xq, int tid, 
     for (int i = tid; i < n16; i += blockDim.x) ((uint4*) a.xq_m)[i] = __ldcg((const uint4*) xq + i);
     if (tid == 0) {
         unsigned long long t0 = 0;
-        for (unsigned i = 0; dm_ld_acquire(a.pub_ctr + 1) == 0u; ++i) {
+        for (unsigned i = 0; *(volatile uint32_t*) (a.pub_ctr + 1) != 0xffffffffu && dm_ld_acquire(a.pub_ctr + 1) == 0u; ++i) {
             if ((i & 127u) == 0u) {
                 const unsigned long long t = dm_now();
                 if (t0 == 0) t0 = t;

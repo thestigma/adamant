@@ -33,6 +33,7 @@ struct DecMoe {
     unsigned long long* wstat = nullptr;   // the per-layer wait counters (device), with --wait-stats
     unsigned long long* ptab0 = nullptr;   // [n_layers * n_expert] CUDA0 blob address or 0
     unsigned int* pub = nullptr;           // [rings][4] the FFN read's counts for the ring's block (HcFusedArgs::pub_ctr)
+    volatile uint32_t* h_pub = nullptr;    // the step-9 mapped twin of the ring doorbell array (pub)
     unsigned int* cseen = nullptr;         // the combine's last ring whose CPU word it saw (dec_moe_combine's cpu_seen)
     volatile unsigned int* h_cseen = nullptr;   // the step-9 6.4 mapped twin (device-only cseen was releasability-blind)
     unsigned long long* route_counts = nullptr;   // [8] what the opt-in routing changes did (route_report); null: none on
