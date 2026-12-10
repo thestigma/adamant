@@ -426,7 +426,7 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
     for (;;) {
         if (lead) {
             const int c = (int) min(__ldcg(claim), (uint32_t) total);
-            const bool more = c < must || (stop != nullptr && ld_acquire(stop) != stop_value);
+            const bool more = c < must || (stop != nullptr && __ldcg(stop) != stop_value);
             s_i = c < total && more ? (int) atomicAdd(claim, 1u) : total;
         }
         __syncthreads();
@@ -471,7 +471,7 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
     asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(tn));
     const unsigned long long tb = tn;
     uint32_t v;
-    while (!tier_wait(v = ld_acquire(stop)) && v != stop_value) {
+    while (!tier_wait(v = __ldcg(stop)) && v != stop_value) {
         asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(tn));
         if (tn - tb > 5000000000ull) {   // 5 s: the combine's mark never landed
             if (aw != nullptr && atomicCAS((unsigned long long*) aw, 0ull,
@@ -512,7 +512,7 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
             const uint4 w = __ldcg((const uint4*) last);
             acc ^= w.x ^ w.y ^ w.z ^ w.w;
         }
-        if (!tier_wait(ld_acquire(stop))) break;
+        if (!tier_wait(__ldcg(stop))) break;
     }
     if (acc == 0x9e3779b9u) ctl->w[(size_t) kCtlWords * 10 + 1] = acc;   // keeps the reads (never in practice)
 }
