@@ -255,7 +255,7 @@ std::string dec_moe_stats_text(const unsigned long long* w, double windows);
 /// rows are polled by the combine (its tag_done), so only the CPU pool's word is waited for.
 void dec_moe_wait(const DmPlan* plan, const volatile uint32_t* peer_done_m, const volatile uint32_t* host_flag_m,
                   uint32_t ring, void* stream, unsigned long long* stats = nullptr, int layer = 0, bool trigger = false,
-                  bool skip_peer = false);
+                  bool skip_peer = false, unsigned long long* abort = nullptr);
 
 /// CUDA0's VRAM share of the plan in one launch (gate/up, SwiGLU, down; native_expert_grouped's rows bit for bit):
 /// entry e's row into row plan->dst[e] of `out`.  `sync`: kDmCap + 1 zeroed device words, left zeroed.

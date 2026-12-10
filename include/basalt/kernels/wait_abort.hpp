@@ -16,6 +16,8 @@ constexpr unsigned kWaitMidChain = 1, kWaitCommitFinisher = 2, kWaitHostRelease 
 // 4 = hc8_gr's row-arrival wait, 5 = gdn_commit_lazy's tier_wait, 6 = the ring publisher's pub_ctr waits,
 // 7 = hc_fused's intra-kernel waits (cta_wait / tagged_settle)
 constexpr unsigned kWaitHc8Gr = 4, kWaitLazyTier = 5, kWaitRingPub = 6, kWaitHcFused = 7;
+/// 8 = the dm wait kernel's host-word spin (the combine's upstream gate on the CPU-tier shape)
+constexpr unsigned kWaitDmWait = 8;
 /// a bounded wait reads the word only once it has waited this long
 constexpr unsigned long long kWaitPollNs = 1000000ull;
 

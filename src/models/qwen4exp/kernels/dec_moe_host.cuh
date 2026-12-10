@@ -115,9 +115,11 @@ void dec_moe_glue(const NativeExpertLayout& L, const DmGlueArgs& a_in, void* scr
 }
 
 void dec_moe_wait(const DmPlan* plan, const volatile uint32_t* peer_done_m, const volatile uint32_t* host_flag_m,
-                  uint32_t ring, void* stream, unsigned long long* stats, int layer, bool trigger, bool skip_peer) {
+                  uint32_t ring, void* stream, unsigned long long* stats, int layer, bool trigger, bool skip_peer,
+                  unsigned long long* abort) {
+    if (abort == nullptr) abort = basalt::kernels::wait_abort_device_word();   // __host__ resolve (S1)
     launch_pdl(dm_wait_kernel, dim3(1), dim3(1), 0, (cudaStream_t) stream, plan, peer_done_m, host_flag_m, ring, stats, layer,
-               (trigger ? 1 : 0) | (skip_peer ? 2 : 0));
+               (trigger ? 1 : 0) | (skip_peer ? 2 : 0), abort);
     check("dec_moe_wait");
 }
 

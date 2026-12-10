@@ -124,7 +124,7 @@ std::string wait_abort_text(unsigned long long code) {
                   who == kWaitMidChain ? "mid chain" : who == kWaitCommitFinisher ? "commit finisher"
                   : who == kWaitHostRelease ? "released by the host" : who == kWaitHc8Gr ? "hc8_gr arrival"
                   : who == kWaitLazyTier ? "lazy commit tier wait" : who == kWaitRingPub ? "ring publisher"
-                  : who == kWaitHcFused ? "hc_fused" : "device wait",
+                  : who == kWaitHcFused ? "hc_fused" : who == kWaitDmWait ? "dm wait" : "device wait",
                   (unsigned) (code >> 48) & 0xffu, (unsigned) (code >> 32) & 0xffffu, (unsigned) code);
     return buf;
 }

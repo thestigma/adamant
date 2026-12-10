@@ -222,7 +222,8 @@ __global__ void __launch_bounds__(kDmThreads) dm_stage_kernel(DmRouteArgs a, uin
 }
 
 __global__ void dm_wait_kernel(const DmPlan* plan, const volatile uint32_t* peer_done, const volatile uint32_t* host_flag,
-                               uint32_t ring, unsigned long long* stats, int layer, int trigger) {
+                               uint32_t ring, unsigned long long* stats, int layer, int trigger,
+                               unsigned long long* abort = nullptr) {
     if ((trigger & 1) != 0) pdl_trigger();
     if (stats != nullptr) {
         stats[1] = dm_clock();
@@ -231,8 +232,32 @@ __global__ void dm_wait_kernel(const DmPlan* plan, const volatile uint32_t* peer
         dm_stat_record(stats, plan, layer);
         return;
     }
-    if (plan->counts[2] > 0 && (trigger & 2) == 0) while (*peer_done < ring) spin_pause();
-    if (plan->counts[3] > 0) while (*host_flag < ring) spin_pause();
+    // the step-9 bound: this spin gates the combine (and the lazy commit's cseen mark behind it); an
+    // unbounded version reproduced the 'did not finish within 5 s' watchdog exactly. 5 s: name the site.
+    unsigned long long t0 = 0;
+    asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t0));
+    if (plan->counts[2] > 0 && (trigger & 2) == 0)
+        while (*peer_done < ring) {
+            unsigned long long now;
+            asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(now));
+            if (now - t0 > 5000000000ull) {
+                if (abort != nullptr && atomicCAS(abort, 0ull, wait_abort_code_of(
+                        kWaitDmWait, 1u, 0u, ring)) == 0ull) __threadfence_system();
+                break;
+            }
+            spin_pause();
+        }
+    if (plan->counts[3] > 0)
+        while (*host_flag < ring) {
+            unsigned long long now;
+            asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(now));
+            if (now - t0 > 5000000000ull) {
+                if (abort != nullptr && atomicCAS(abort, 0ull, wait_abort_code_of(
+                        kWaitDmWait, 2u, 0u, ring)) == 0ull) __threadfence_system();
+                break;
+            }
+            spin_pause();
+        }
     __threadfence_system();
     pdl_wait();   // started during the down kernel: its rows are complete once this returns
 }
