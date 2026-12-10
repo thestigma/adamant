@@ -159,8 +159,14 @@ __global__ void __launch_bounds__(256, 2) pk_moe_kernel(PkMoeArgs a, NativeExper
         unsigned long long tw0 = 0;
         if (tr) tw0 = pk_now();
         if (g != g_staged) {
-            if (tid == 0)
-                while (ld_acquire_gpu(done + g) < (unsigned) nx) __nanosleep(20);
+            if (tid == 0) {
+                // the step-9 bound: device-only word, no abort path -- 5 s max like the other ring waits
+                const unsigned long long t0 = pk_now();
+                while (ld_acquire_gpu(done + g) < (unsigned) nx) {
+                    if (pk_now() - t0 > 5000000000ull) break;   // 5 s
+                    __nanosleep(20);
+                }
+            }
             __syncthreads();
             dm_swiglu_q8(gate, up, e0, e1, (int) L.n_ff, sm.hq, tid);
             g_staged = g;
@@ -196,8 +202,14 @@ __global__ void __launch_bounds__(256, 2) pk_moe_kernel(PkMoeArgs a, NativeExper
         __syncthreads();
         if (sm.last) {   // every group's rows of this span are in: the combine
             if (a.shared_flag && a.shared) {
-                if (tid == 0)
-                    while (ld_acquire_gpu(a.sync + kPkSyncShared) == 0u) __nanosleep(32);
+                if (tid == 0) {
+                    // the step-9 bound (same class as the done[g] wait above)
+                    const unsigned long long t0 = pk_now();
+                    while (ld_acquire_gpu(a.sync + kPkSyncShared) == 0u) {
+                        if (pk_now() - t0 > 5000000000ull) break;   // 5 s
+                        __nanosleep(32);
+                    }
+                }
                 __syncthreads();
             }
             if (tr) pk_tmax(tr, PK_T_SHARED_SEEN);
