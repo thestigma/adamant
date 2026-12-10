@@ -129,14 +129,13 @@ __device__ __forceinline__ unsigned ld_acquire_gpu(const unsigned* p) {
     return v;
 }
 __device__ __forceinline__ void st_release_gpu(unsigned* p, unsigned v) {
-    // the step-9 layer-33 fix: st.release.gpu was NOT visible to the lazy commit's ld.acquire.gpu reader on
-    // sm_86/Windows (the 5 s tier_wait abort proved the cseen mark never landed within the window, while
-    // dm_wait_kernel's plain volatile read of the host's mapped m_flag_ passed the SAME ring gate upstream).
-    // The proven cross-CTA pattern in this engine is a volatile store + __threadfence_system (the pool's
-    // done_m/mseq_m words at dec_moe_host.cuh:181) -- every cseen reader is a volatile/ldcg poll, so the
-    // relaxed store + system fence is equivalent and observed.
-    *(volatile unsigned*) p = v;
-    __threadfence_system();
+    // the step-9 E3 verdict (Qwen4Max round-3 §7/E7): the ecb8036c rewrite (relaxed volatile store
+    // AFTER __threadfence_system) has NO cumulative ordering with the preceding ring|0x80000000 mark
+    // (a fence orders only operations that precede it) -- the lazy commit's ld.acquire.gpu reader kept
+    // seeing the previous ring's bare mark (kind 32) for the whole 60 s while the host's D2H dump read
+    // cseen = 33: the textbook asymmetric-visibility pattern.  Restore the hardware release store,
+    // scoped sys so the cross-stream (lz_s_) reader and any host mapping see the same total order.
+    asm volatile("st.release.sys.global.u32 [%0], %1;" ::"l"(p), "r"(v) : "memory");
 }
 // DEC_GLUE & 4: the same sums, four columns a thread with every row loaded before the first add; DEP: a
 // programmatic dependent of dec_moe_wait - CUDA0's rows, the weights and the shared row (all final once the wait
