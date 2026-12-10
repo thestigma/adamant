@@ -77,7 +77,11 @@ bool MtpDrafter::prefill_cur(const float* R_rows, const int32_t* next_tokens, in
         const int32_t* d_ps = d_stp + 4 * n;
         int64_t blk0 = -1;   // the first row of the block in `relay_` (rows on another GPU come over in blocks)
         const int64_t batch = std::min<int64_t>(max_t_, basalt::kernels::kVerifySegMaxT);
-        for (int64_t c = 0; c < n; c += batch) {
+        // the skip must never strand `blk0` on a block BEFORE the next taken `c` (a negative `c - blk0` offset
+        // into relay_ is an illegal access): skip only when the WHOLE remaining tail is unreachable, which
+        // also ends the loop, so `blk0` can never go stale.
+        const bool skip_all = n > 0 && cell0 + n <= first_needed;
+        for (int64_t c = 0; !skip_all && c < n; c += batch) {
             const int T = (int) std::min<int64_t>(batch, n - c);
             if (cell0 + c + T <= first_needed) continue;
             const float* rows = R_rows + (size_t) c * HCN;
