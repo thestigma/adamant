@@ -32,18 +32,19 @@ struct DmRing {
     int32_t ids[kDmCap] = {};
     int32_t kind[kDmCap] = {};       ///< 0: CUDA0's VRAM tier, 2: the peer card, 3 + q: further peer q, -1: the CPU
                                      ///< pool; a further peer's own ring holds its entries as 2 and every other GPU's as 0
+    // the step-9 root cause: mode 2 (ring_hi_) rings h_seq_ while mode 1's counts write to the
+    // device-only DmPlan are still in flight on cs_ -- the ring-33 combine read counts[3] = 0 (the
+    // pre-zeroed word) despite the host h_ring mirror showing CPU 80 (E1b: ring 33 observed at
+    // 231 ms, 3 ms after ring 32, during the slow-pool queue drain). Mode 1 mirrors the counts
+    // into THIS mapped header (the LAST store before the doorbell's last-block fence); the
+    // combine's cpu/pmark gate reads it, while rows/ptr/kind keep using the device plan
+    // (behind the :203 ev_ring_join_ wait).
+    int32_t ring_counts[4];
 };
 
 /// CUDA0's grouped plan (native_expert_grouped's lists) and every entry's tier, on the device.
 struct DmPlan {
     int32_t counts[4];               ///< [0] VRAM groups, [1] VRAM entries, [2] every peer's entries, [3] CPU entries
-    // the step-9 root cause: mode 2 (ring_hi_) rings h_seq_ while mode 1's counts write to the
-    // device-only DmPlan is still in flight on cs_ -- the ring-33 combine read counts[3]=0 (the
-    // pre-zeroed word) despite the host h_ring mirror showing CPU 80 (E1b: ring 33 observed at
-    // 231 ms, 3 ms after ring 32, during the slow-pool queue drain). The combine's cpu/pmark gate
-    // now reads THIS mapped header (host-visible, written before the doorbell's last block), while
-    // rows/ptr/kind keep using the device plan (ordered behind the :203 ev_ring_join_ wait).
-    int32_t ring_counts[4];
     int32_t start[kDmCap + 1];
     int32_t dst[kDmCap];
     int32_t tok[kDmCap];
