@@ -236,7 +236,10 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
     if (ple_side && l == 0 && !ple_fork()) return false;   // after layer 0's middle: before layer 1's join
     stamp(l, 16);
     bool routed = false;   // the fused read ran the router too
-    const bool sh_fork = !v_.prof_on_ && v_.sh_cs_ != nullptr && v_.ev_fork_ != nullptr &&
+    // the step-9: the guard must test the stream it RECORDS on (:239 picks sh_hi_ when non-null) --
+    // checking sh_cs_ while recording on sh_hi_ lets a null sh_hi_ (degenerate init) record nowhere
+    // and the :200 wait hang on a never-recorded event (Qwen4Max 4: silent capture rewiring).
+    const bool sh_fork = !v_.prof_on_ && (v_.sh_hi_ != nullptr || v_.sh_cs_ != nullptr) && v_.ev_fork_ != nullptr &&
                          l - v_.lb_ >= 0 && (size_t) (l - v_.lb_) < v_.ev_join_.size() &&
                          v_.ev_join_[(size_t) (l - v_.lb_)] != nullptr;
     cudaStream_t sh_stream = sh_fork ? (v_.sh_hi_ != nullptr ? v_.sh_hi_ : v_.sh_cs_) : cs;

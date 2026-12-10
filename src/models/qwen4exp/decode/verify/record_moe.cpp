@@ -197,7 +197,7 @@ bool Verifier::WindowRecorder::post(int64_t l) {
         }
         moe_hit_add(parts_out, hit_out, p_dst, p_counts + 1, cap, N, cs);
     }
-    if (!v_.prof_on_ && v_.sh_cs_ != nullptr && v_.ev_fork_ != nullptr &&
+    if (!v_.prof_on_ && (v_.sh_hi_ != nullptr || v_.sh_cs_ != nullptr) && v_.ev_fork_ != nullptr &&
         l - v_.lb_ >= 0 && (size_t) (l - v_.lb_) < v_.ev_join_.size() && v_.ev_join_[(size_t) (l - v_.lb_)] != nullptr) {
         cudaStreamWaitEvent(cs, v_.ev_join_[(size_t) (l - v_.lb_)], 0);
         if (ring_fork) cudaStreamWaitEvent(cs, v_.ev_ring_join_, 0);   // the ring's launch

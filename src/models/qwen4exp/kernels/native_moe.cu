@@ -220,14 +220,15 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
             }
             st_release_gpu(cpu_seen, pmark ? ring | 0x40000000u : ring);   // (pmark: waiting for the peers' rows)
         }
-        if (cpu)
+        // the step-9 E3 completion: mirror the FINAL cseen mark into strip site 2 ONLY on the
+        // cpu=true exit -- the pmark=false path continues to the :222 bare store (and a cpu=true
+        // combine that never sees its own mark exits via the self-check loop). The earlier
+        // unconditional mirror clobbered the :198 entry word (33|0x40000 looked like 'marked 33').
+        if (cpu) {
             while (ld_acquire_gpu(cpu_seen) != ring) __nanosleep(32);
-        // the step-9 E3 completion: mirror the FINAL cseen mark (the pmark/bare store above the
-        // self-check) into strip site 2. The round-2 'kind 32' combine took the !cpu path
-        // (plan32 counts[0] = 0) -- this write makes a never-marked combine (w2 stale/0)
-        // distinguishable from a mark the commit's reader lost.
-        if (cseen_site2)
-            *(volatile uint32_t*) (cseen_site2 + 2) = pmark ? (ring | 0x40000000u) : ring;
+            if (cseen_site2)
+                *(volatile uint32_t*) (cseen_site2 + 2) = ring;   // bare mark = the combine's final pass
+        }
     }
     // every other mapped row's load is issued before the first one is used
 #pragma unroll
