@@ -445,8 +445,11 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
                               (j - per_state) * 32 * RG + threadIdx.y * 32 + threadIdx.x);
         }
     }
-    if (lead && blockIdx.x == 0 && strip) {   // the step-9 strip site 3: the claim loop ran to `total`
-        *(volatile uint32_t*) (strip + 3) = (uint32_t) total | 0x00080000u;
+    if (lead && blockIdx.x == 0 && strip) {   // the step-9 strip site 3 (E2): the claim loop ran to `total`;
+        // the word carries the RING (stop_value), word 7 the count (Qwen4Max §2/§7: the old word was
+        // ring-blind and shared site 4's tag).
+        *(volatile uint32_t*) (strip + 3) = stop_value | 0x00080000u;
+        *(volatile uint32_t*) (strip + 7) = (uint32_t) total | 0x00080000u;
         __threadfence_system();
     }
     // the next layer's weights into L2 while the combine waits for the pool (only when the layer has entries off CUDA0)

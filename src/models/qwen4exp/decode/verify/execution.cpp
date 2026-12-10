@@ -284,6 +284,19 @@ int Verifier::serve_poll(PoolMultiFn pool, void* user, std::string& err) {
         }
         if (*seq < want) {
             if ((++fl_.spins & 1023u) != 0) return 0;
+            if (fl_.ring_ms_logged < k) {   // the step-9 E1b: one timestamped line per served ring
+                fl_.ring_ms_logged = (int) k;
+                basalt::log::error("basalt verify", "ring %u observed at %lld ms", want,
+                                   (long long) std::chrono::duration_cast<std::chrono::milliseconds>(
+                                       Clock::now() - fl_.wait_t0).count());
+            }
+            if (basalt::kernels::wait_abort_code() != 0) {   // the step-9 E1: a bounded device wait
+                // aborted -- stop serving garbage rings; report the TRUE layer and dump at the wedge.
+                const std::string words = dm_note();
+                const bool drained = release_gpu_waits(5000);
+                err = "verify: device wait aborted at layer " + std::to_string(l) + words + released_note(drained) + peer_released();
+                return -1;
+            }
             const auto now = Clock::now();
             if (now - fl_.last_flush > std::chrono::microseconds(2000)) {
                 fl_.last_flush = now;
@@ -322,7 +335,8 @@ int Verifier::serve_poll(PoolMultiFn pool, void* user, std::string& err) {
         } else if (pool != nullptr)
             pool(user, h_x_, h_ids_, n, ss.k,
                  h_ymiss_, l);
-        *(volatile uint32_t*) (dm_->h_strip + 4) = want | 0x00080000u;   // strip site 4: the pool returned
+        if (dm_ != nullptr)
+            *(volatile uint32_t*) (dm_->h_strip + 4) = want | 0x00100000u;   // strip site 4: the pool returned
         progress_tick();
         std::atomic_thread_fence(std::memory_order_seq_cst);
         basalt::platform::store_fence();
@@ -411,6 +425,10 @@ bool Verifier::run_end(int32_t* out, std::string& err) {
     // then releases every verifier's GPU waits (release_live_verifiers) before it ends the engine, so no spin kernel
     // outlives the process - which could leave the GPU in a lost state.  The wait itself stays a blocking sync: polling
     // with cudaStreamQuery here would cost decode time (a core calling the driver beside the expert workers).
+    // the step-9 Qwen4Max 6.3: a commit forked in the last post() ran on lz_s_ -- the window's cs_
+    // sync does not cover it, and cseen is never reset between windows, so an orphan's 60 s bound
+    // burns against the NEXT window's marks and sets the sticky abort on a healthy window.
+    if (lz_s_ != nullptr) cudaStreamSynchronize(lz_s_);
     const cudaError_t se = cudaStreamSynchronize(cs_);
     gm.mark(-1);
     const bool dm_ok = dm_end(err);
@@ -505,10 +523,16 @@ void Verifier::raise_flag(uint32_t* flag, uint32_t value) {
     // :245/:327/:350/:387/publish_plan -- fences between the load and the store, and never wedged).
     // Same idiom as publish_plan now: fresh load, store_fence, single volatile store (monotonic: only
     // ever raises).
-    const uint32_t cur = *(const volatile uint32_t*) flag;
-    if (cur >= value) return;
+    // The step-9 Qwen4Max fix: a plain load-compare-store can REWRITE a smaller value after
+    // release_gpu_waits' concurrent UINT32_MAX store (the load raced ahead of it) -- un-releasing a
+    // wait and reproducing 'the GPU did not finish'. The CAS loop cannot: lock cmpxchg is a full
+    // barrier and fails against the watchdog's MAX, so it never lowers the word. (The old 'stale
+    // cached line' diagnosis was wrong -- raise_flag is not even in this lane's live path: the
+    // combine polls m_flag_ = h_flag_, raised by *flag = want in serve_poll.)
+    uint32_t cur = *(const volatile uint32_t*) flag;
+    while (cur < value && !std::atomic_ref<uint32_t>(*(uint32_t*) flag).compare_exchange_strong(cur, value,
+            std::memory_order_relaxed, std::memory_order_relaxed)) { /* cur re-read by the CAS */ }
     basalt::platform::store_fence();
-    *(volatile uint32_t*) flag = value;
 }
 
 // The PCIe groups are planned: raise flag B for the layer (the graph waits for it before staging them).

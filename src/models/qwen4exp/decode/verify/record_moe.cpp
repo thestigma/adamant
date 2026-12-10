@@ -52,7 +52,7 @@ bool Verifier::WindowRecorder::post(int64_t l) {
         const auto& f = lay.fmt[(size_t) l];
         const NativeExpertLayout L = native_expert_layout(f.gu_type, f.d_type, f.n_embd, f.n_ff, 0.0f, f.up_type);
         native_expert_grouped(L, gp, gs, gn, p_dst, p_tok, cap, cap,
-                              v_.nat_xq_, v_.hit_scratch_, dst_buf, cs, gy);
+                              v_.nat_xq_, v_.hit_scratch_, dst_buf, cs, gy, (uint32_t*) v_.dm_->m_strip);
     };
     if (dm) {   // CUDA0's entries straight into their parts rows; the other tiers are read by the combine
         stamp(l, 19);
@@ -129,13 +129,13 @@ bool Verifier::WindowRecorder::post(int64_t l) {
         } else {
             v_.landed_glue_ = false;
             native_expert_grouped(L, P->ptr, P->start, P->counts, P->dst, P->tok, cap, cap,
-                                  gx, v_.hit_scratch_, parts_out, cs);
+                                  gx, v_.hit_scratch_, parts_out, cs, 0, (uint32_t*) v_.dm_->m_strip);
         }
         if (v_.dm_->stage_src != nullptr && v_.batch_rec_) {   // the staged share, once its copy is in staging
             cudaStreamWaitEvent(cs, v_.dm_->st_join, 0);
             PdlScope pst(false);
             native_expert_grouped(L, P->sptr, P->sstart, P->scounts, P->sdst, P->stok, cap, cap, gx,
-                                  v_.hit_scratch_, parts_out, cs, kPcieGroupRows);
+                                  v_.hit_scratch_, parts_out, cs, kPcieGroupRows, (uint32_t*) v_.dm_->m_strip);
         }
         stamp(l, 20);
         stamp(l, 21);
@@ -215,7 +215,7 @@ bool Verifier::WindowRecorder::post(int64_t l) {
         try {
             dec_moe_combine(v_.parts_, v_.dm_->m_rows, v_.m_ymiss_, v_.dm_->plan, v_.w_, v_.shared_, v_.bo_, N, K, n, nullptr, nullptr,
                             ring, cs, !v_.dm_->tags, tag_done, v_.dm_->tags ? v_.m_flag_ : nullptr, v_.dm_->cseen,
-                            sh_read ? v_.sh_g_ : nullptr);
+                            sh_read ? v_.sh_g_ : nullptr, (uint32_t*) v_.dm_->m_strip);
         } catch (const std::exception& e) { err = "verify combine: " + std::string(e.what()); return false; }
     } else if (n == 1 && l + 1 < v_.le_ && !cvec().covers(l) && dec_hc && K <= 16) {
         // a one-token step: the next layer's first read forms it (flush_comb when that read does not apply it); a

@@ -207,11 +207,16 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
         if (blockIdx.x == 0 && blockIdx.y == 0 && threadIdx.x == 0) {
             if (cpu) {
                 st_release_gpu(cpu_seen, ring | 0x80000000u);   // waiting for the pool
+                if (cseen_site2)   // the step-9 E3 discriminator: marked, about to poll the pool's word
+                    *(volatile uint32_t*) (cseen_site2 + 8) = ring | 0x00800000u;
                 // the step-9 wedge: the host raised m_flag_ (h_flag_ = 33, proven by dm_note) yet this
                 // volatile read kept returning 32 -- an L1-stale mapped-memory view on Windows. __ldcg
                 // bypasses L1 (the L2-coherent path every other cross-boundary read here uses: __ldcv/
                 // __ldcg on the rows); the re-reads after the sleep make recovery immediate.
-                while (__ldcg((const unsigned int*) cpu_done) < ring) __nanosleep(64);
+                uint32_t wv;
+                while ((wv = __ldcg((const unsigned int*) cpu_done)) < ring) __nanosleep(64);
+                if (cseen_site2)   // the step-9 E3 discriminator: the poll passed, carrying the observed word
+                    *(volatile uint32_t*) (cseen_site2 + 9) = wv | 0x00900000u;
                 __threadfence_system();
             }
             st_release_gpu(cpu_seen, pmark ? ring | 0x40000000u : ring);   // (pmark: waiting for the peers' rows)

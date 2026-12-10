@@ -212,7 +212,8 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
         dec_moe_mix_publish(v_.xq_, v_.mixed_, n, (int) N, v_.gs_m_xq_ + (size_t) r * v_.dm_->xq_stride,
                             v_.gs_m_x_ + (size_t) r * v_.dm_->x_stride, v_.dm_->m_w + 48, (uint32_t) (r + 1), gs_split, cs);
     }
-    if (lazy_layer(l)) {   // the layer's commit, forked in the previous post
+    if (lz_open) {   // the layer's commit, forked in the previous post (Qwen4Max §4: a commit forked
+                     // before a QSA layer was never joined -- join on the flag, not lazy_layer(l))
         cudaStreamWaitEvent(cs, v_.lz_join_, 0);
         lz_open = false;
     }
