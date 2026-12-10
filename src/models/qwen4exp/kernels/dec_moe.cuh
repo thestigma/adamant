@@ -370,8 +370,20 @@ __device__ void dm_glue_ring_pub(const DmRouteArgs& a, const void* xq, int tid, 
         if (res1 != nullptr) res1[i] = a.res1[i];
     }
     if (tid < 3 + kDmMaxX) r_cnt[tid] = 0;
-    if (tid == 0)
-        while (dm_ld_acquire(a.pub_ctr + 2) == 0u) __nanosleep(32);
+    if (tid == 0) {
+        // bounded (the last unbounded cross-launch wait on the ring-publish path): the up-completion
+        // arrival can be lost to the finish() reset race; a 5 s break fails the window with the abort
+        // word set (window_intact names it) instead of the silent 20 s watchdog
+        unsigned long long t0 = 0;
+        for (unsigned i = 0; dm_ld_acquire(a.pub_ctr + 2) == 0u; ++i) {
+            if ((i & 127u) == 0u) {
+                const unsigned long long t = dm_now();
+                if (t0 == 0) t0 = t;
+                else if (t - t0 > 5000000000ull) break;   // the up arrival is lost: publish with what landed
+            }
+            __nanosleep(32);
+        }
+    }
     __syncthreads();
     const int n4 = a.n_tok * (a.n_embd / 4);   // the FFN input rows the CPU pool reads, 16 bytes at a time
     for (int i = tid; i < n4; i += blockDim.x) ((float4*) a.x_m)[i] = __ldcg((const float4*) a.x + i);
