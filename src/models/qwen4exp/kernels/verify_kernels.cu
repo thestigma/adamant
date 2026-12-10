@@ -472,7 +472,7 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
         asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(tn));
         if (tn - tb > 5000000000ull) {   // 5 s: the combine's mark never landed
             if (aw != nullptr && atomicCAS((unsigned long long*) aw, 0ull,
-                    wait_abort_code_of(kWaitLazyTier, (unsigned) v, 0u, (unsigned) a.ring)) == 0ull)
+                    wait_abort_code_of(kWaitLazyTier, (unsigned) v, 0u, (unsigned) stop_value)) == 0ull)
                 __threadfence_system();
             break;
         }
