@@ -3813,7 +3813,7 @@ void grouped_impl(const NativeExpertLayout& L, const unsigned long long* grp_ptr
                L.n_embd == 2304 && L.n_ff % 16 == 0) {
         launch_gu_stream<40, 2>(s, dm_strip, grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);
     } else if (!v1 && !g_old_kernels && L.gu_type == 46 && cap_groups <= kNvMaxGroups && L.n_embd == 2304 && L.n_ff % 16 == 0) {
-        gu_stream<46>(cap_entries, s, strip, grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);   // every row count: its bits
+        gu_stream<46>(cap_entries, s, dm_strip, grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);   // every row count: its bits
     } else
     switch (L.gu_type) {
 #define GU_CASE(T) case T: launch_gu<T>(ggu, s, dm_strip, grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up, !v1, gu_rows2_on() && cap_entries <= 16); break;
