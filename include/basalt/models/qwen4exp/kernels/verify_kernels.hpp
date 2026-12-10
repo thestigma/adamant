@@ -91,7 +91,8 @@ struct GdnLazyPf {
     const unsigned long long* abort = nullptr;
 };
 void gdn_commit_lazy(const GdnCommitLayers& a, CommitCtl* ctl, int must_layers, const uint32_t* stop,
-                     uint32_t stop_value, void* stream, int blocks, const GdnLazyPf* pf = nullptr);
+                     uint32_t stop_value, void* stream, int blocks, const GdnLazyPf* pf = nullptr,
+                     uint32_t* strip = nullptr);
 /// The lazy counter of a new CommitCtl: nothing owed until the first begin kernel.
 bool gdn_commit_lazy_none(CommitCtl* ctl);
 /// gdn_conv_l2_multi over a segmented window: every row's conv from its own segment's history (hist_off floats past

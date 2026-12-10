@@ -145,7 +145,7 @@ __device__ __forceinline__ void st_release_gpu(unsigned* p, unsigned v) {
 // before this one; when the layer has CPU entries one thread of the launch waits for the CPU pool's word (cpu_done)
 // and passes the ring on through cpu_seen (device), and the others read the tiers' rows once it has.
 template<int KM, bool DEP, bool TAG = false, bool WAITC = false>
-__global__ void dm_combine4_kernel(const float* __restrict__ parts, const float* peer_rows, const float* cpu_rows,
+__global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restrict__ parts, const float* peer_rows, const float* cpu_rows,
                                    const DmPlan* __restrict__ plan, const float* __restrict__ weights,
                                    const float* __restrict__ shared,
                                    float* __restrict__ output, int64_t n_embd, int k,
@@ -195,6 +195,10 @@ __global__ void dm_combine4_kernel(const float* __restrict__ parts, const float*
     if constexpr (DEP) pdl_wait();
     bool pmark = false;
     if constexpr (WAITC) {
+        if (blockIdx.x == 0 && blockIdx.y == 0 && threadIdx.x == 0 && cseen_site2) {   // the step-9 strip site 2
+            *(volatile uint32_t*) (cseen_site2 + 2) = ring | 0x00040000u;
+            __threadfence_system();
+        }
         // as the wait kernel: every row after the pool's word when the layer has CPU entries (the peers' rows are not
         // polled while the pool reads its experts).  cpu_seen only ever steps through a window's rings in order, so
         // holding this ring means this ring's word was seen.
@@ -291,13 +295,13 @@ void dec_moe_combine(const float* parts, const float* peer_rows_m, const float* 
         const volatile uint32_t* none = nullptr;
         unsigned* nseen = nullptr;
         if (cpu_done != nullptr)
-            (void) cudaLaunchKernelEx(&cfg, dm_combine4_kernel<10, false, true, true>, parts, peer_rows_m, cpu_rows_m, plan,
+            (void) cudaLaunchKernelEx(&cfg, dm_combine4_kernel<10, false, true, true>, (uint32_t*) dm_->m_strip, parts, peer_rows_m, cpu_rows_m, plan,
                                       weights, shared, output, n_embd, ki, tag_done, ring, cpu_done, cpu_seen, shared_gate);
         else if (dep && tag_done != nullptr)
-            (void) cudaLaunchKernelEx(&cfg, dm_combine4_kernel<10, true, true>, parts, peer_rows_m, cpu_rows_m, plan, weights,
+            (void) cudaLaunchKernelEx(&cfg, dm_combine4_kernel<10, true, true>, (uint32_t*) dm_->m_strip, parts, peer_rows_m, cpu_rows_m, plan, weights,
                                       shared, output, n_embd, ki, tag_done, ring, none, nseen, shared_gate);
         else if (dep)
-            (void) cudaLaunchKernelEx(&cfg, dm_combine4_kernel<10, true>, parts, peer_rows_m, cpu_rows_m, plan, weights,
+            (void) cudaLaunchKernelEx(&cfg, dm_combine4_kernel<10, true>, (uint32_t*) dm_->m_strip, parts, peer_rows_m, cpu_rows_m, plan, weights,
                                       shared, output, n_embd, ki, none, 0u, none, nseen, shared_gate);
         else
             (void) cudaLaunchKernelEx(&cfg, dm_combine4_kernel<10, false>, parts, peer_rows_m, cpu_rows_m, plan, weights,

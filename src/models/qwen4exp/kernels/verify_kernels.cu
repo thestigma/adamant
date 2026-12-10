@@ -416,7 +416,7 @@ constexpr int kLazyPfBlocks = 32;          // the blocks that read ahead into L2
 constexpr uint64_t kLazyPfStep = 128 << 10;  // bytes a block requests before it looks at the stop word again
 __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayers a, int conv_blocks, CommitCtl* ctl,
                                                                   int must_layers, const uint32_t* stop,
-                                                                  uint32_t stop_value, GdnLazyPf pf) {
+                                                                  uint32_t stop_value, GdnLazyPf pf, uint32_t* strip) {
     const int per_state = a.h_v * (S / 32), per_layer = per_state + conv_blocks, total = commit_total(a, conv_blocks);
     const int must = per_layer * must_layers;
     uint32_t* const claim = ctl->w + (size_t) kCtlWords * 10;
@@ -444,6 +444,10 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
                               a.qkv + (size_t) l * a.h_stride, a.C, n,
                               (j - per_state) * 32 * RG + threadIdx.y * 32 + threadIdx.x);
         }
+    }
+    if (lead && blockIdx.x == 0 && strip) {   // the step-9 strip site 3: the claim loop ran to `total`
+        *(volatile uint32_t*) (strip + 3) = (uint32_t) total | 0x00080000u;
+        __threadfence_system();
     }
     // the next layer's weights into L2 while the combine waits for the pool (only when the layer has entries off CUDA0)
     if (stop == nullptr || pf.n[0] == 0 || (int) blockIdx.x >= kLazyPfBlocks) return;
@@ -1055,13 +1059,13 @@ void gdn_commit_finish(const GdnCommitLayers& a, CommitCtl* ctl, void* stream, i
 
 
 void gdn_commit_lazy(const GdnCommitLayers& a, CommitCtl* ctl, int must_layers, const uint32_t* stop,
-                     uint32_t stop_value, void* stream, int blocks, const GdnLazyPf* pf) {
+                     uint32_t stop_value, void* stream, int blocks, const GdnLazyPf* pf, uint32_t* strip) {
     if (a.n_layers <= 0) return;
     const int conv_blocks = (a.C + 32 * RG - 1) / (32 * RG);
     GdnLazyPf pf_copy = pf != nullptr ? *pf : GdnLazyPf{};
     if (pf_copy.abort == nullptr) pf_copy.abort = basalt::kernels::wait_abort_device_word();   // __host__ resolve
     gdn_commit_lazy_kernel<<<(unsigned) (blocks > 0 ? blocks : 1), dim3(32, RG), 0, (cudaStream_t) stream>>>(
-        a, conv_blocks, ctl, must_layers, stop, stop_value, pf_copy);
+        a, conv_blocks, ctl, must_layers, stop, stop_value, pf_copy, (uint32_t*) s_strip;
     check("gdn_commit_lazy");
 }
 

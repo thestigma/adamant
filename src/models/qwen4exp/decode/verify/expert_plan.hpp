@@ -18,6 +18,10 @@ struct DecMoe {
     int32_t* res0 = nullptr;                 ///< CUDA0: [n_layers * n_expert] CUDA0 slot or -1 (host_res mirrored)
     int32_t* res1 = nullptr;                 ///< CUDA0: the same for the peer's slots
     std::vector<int32_t> shadow0, shadow1;   ///< what res0 / res1 hold
+    // the step-9 progress strip (GLM round-2 §3.1): one mapped word per launch site, each written
+    // ring | (site << 16) by the kernel's thread(0,0,0) -- [0] grouped gate/up entry, [1] grouped down
+    // entry, [2] combine4 entry, [3] the lazy commit's claim-loop exit, [4]/[5] host pool begin/end.
+    volatile uint32_t* h_strip = nullptr; uint32_t* m_strip = nullptr;
     CpuWarm* warm = nullptr;                 ///< the CPU tier's warm-up (null: off)
     basalt::kernels::DmPlan* plan = nullptr;
     unsigned int* ctr = nullptr;

@@ -122,8 +122,36 @@ std::string Verifier::dm_note() const {
     s += ", host flag " + std::to_string(rd(h_flag_));
     if (d->h_w != nullptr)
         s += ", mix " + std::to_string(rd(d->h_w + 48)) + "/" + std::to_string(rd(d->h_w + 52));
+        s += " strip";
+        for (int i = 0; i < 6; ++i) s += " " + std::to_string(rd(d->h_strip + i));   // the step-9 progress strip
     const unsigned long long ac = basalt::kernels::wait_abort_code();
     if (ac != 0ull) s += ", abort " + basalt::kernels::wait_abort_text(ac);
+    // the step-9 §3.2 revival: the E1 device-plan dump over a FRESH non-blocking stream -- the legacy/default
+    // stream is ordered behind the wedged work (the round-1 hazard), but a private stream is not, and a
+    // 64-byte D2H rides the copy engine, not the SMs the spinners occupy. 35 rings published proves the
+    // device plan exists; its counts[32/33] name the tier split the wedged window was waiting on.
+    {
+        cudaStream_t ds = nullptr;
+        if (cudaStreamCreateWithFlags(&ds, cudaStreamNonBlocking) == cudaSuccess) {
+            int32_t res32 = -1;
+            // two 16 B reads of DmPlan::counts (the struct's first member) for rings 32/33 + one res0 row
+            int32_t p32[4] = {}, p33[4] = {};
+            bool ok = d->plan != nullptr;
+            ok = ok && cudaMemcpyAsync(p32, (const int32_t*) d->plan + 4 * 32, sizeof(p32), cudaMemcpyDeviceToHost, ds) == cudaSuccess;
+            ok = ok && cudaMemcpyAsync(p33, (const int32_t*) d->plan + 4 * 33, sizeof(p33), cudaMemcpyDeviceToHost, ds) == cudaSuccess;
+            ok = ok && cudaMemcpyAsync(&res32, d->res0 + (size_t) 32 * d->n_expert, sizeof(res32), cudaMemcpyDeviceToHost, ds) == cudaSuccess;
+            ok = ok && cudaStreamSynchronize(ds) == cudaSuccess;
+            cudaStreamDestroy(ds);
+            if (ok)
+                s += ", plan32 " + std::to_string(p32[0]) + "/" + std::to_string(p32[1]) +
+                     "/" + std::to_string(p32[2]) + "/" + std::to_string(p32[3]) +
+                     " plan33 " + std::to_string(p33[0]) + "/" + std::to_string(p33[1]) +
+                     "/" + std::to_string(p33[2]) + "/" + std::to_string(p33[3]) +
+                     " res0[32] " + std::to_string(res32);
+            else
+                s += ", plan-dump-failed";
+        }
+    }
     if (d->pdev >= 0) {
         const uint32_t w = rd(d->h_w + 0), done = rd(d->h_w + 16);
         std::string st = "not launched";

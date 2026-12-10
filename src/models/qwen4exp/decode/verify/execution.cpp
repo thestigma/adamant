@@ -322,6 +322,7 @@ int Verifier::serve_poll(PoolMultiFn pool, void* user, std::string& err) {
         } else if (pool != nullptr)
             pool(user, h_x_, h_ids_, n, ss.k,
                  h_ymiss_, l);
+        *(volatile uint32_t*) (dm_->h_strip + 4) = want | 0x00080000u;   // strip site 4: the pool returned
         progress_tick();
         std::atomic_thread_fence(std::memory_order_seq_cst);
         basalt::platform::store_fence();

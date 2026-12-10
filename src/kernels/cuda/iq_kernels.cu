@@ -1710,12 +1710,16 @@ constexpr int GU_ROWS = 8;     // rows per block (one warp each)
 // instead.  Each group's rows are computed by the same warp code in the same order either way, so the results do
 // not depend on gridDim.y (gridDim.y = cap_groups is the one-row-per-group launch).
 template<int TG>
-__global__ void __launch_bounds__(256) native_gu_kernel(const unsigned long long* __restrict__ grp_ptr,
+__global__ void __launch_bounds__(256) native_gu_kernel(uint32_t* strip, const unsigned long long* __restrict__ grp_ptr,
                                                         const int32_t* __restrict__ grp_start,
                                                         const int32_t* __restrict__ n_groups,
                                                         const int32_t* __restrict__ ent_tok,
                                                         const block_q8_1* __restrict__ xq, NativeExpertLayout L,
                                                         float* __restrict__ gate, float* __restrict__ up) {
+    if (blockIdx.x == 0 && blockIdx.y == 0 && threadIdx.x == 0 && strip) {   // the step-9 strip site 0
+        *(volatile uint32_t*) (strip + 0) = (uint32_t) (*n_groups) | 0x00010000u;
+        __threadfence_system();
+    }
     const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
     const int row = blockIdx.x * GU_ROWS + warp;             // 0 .. 2*n_ff
     if (row >= 2 * L.n_ff) return;
@@ -2346,12 +2350,16 @@ __global__ void swiglu_entries_kernel(const float* __restrict__ gate, const floa
 }
 
 template<int TD>
-__global__ void __launch_bounds__(256) native_down_kernel(const unsigned long long* __restrict__ grp_ptr,
+__global__ void __launch_bounds__(256) native_down_kernel(uint32_t* strip, const unsigned long long* __restrict__ grp_ptr,
                                                           const int32_t* __restrict__ grp_start,
                                                           const int32_t* __restrict__ n_groups,
                                                           const int32_t* __restrict__ ent_dst,
                                                           const block_q8_1* __restrict__ hq, NativeExpertLayout L,
                                                           float* __restrict__ out) {
+    if (blockIdx.x == 0 && blockIdx.y == 0 && threadIdx.x == 0 && strip) {   // the step-9 strip site 1
+        *(volatile uint32_t*) (strip + 1) = (uint32_t) (*n_groups) | 0x00020000u;
+        __threadfence_system();
+    }
     const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
     const int r = blockIdx.x * 8 + warp;
     if (r >= L.n_embd) return;
@@ -2374,12 +2382,16 @@ __global__ void __launch_bounds__(256) native_down_kernel(const unsigned long lo
 // native_down_kernel with the entries taken GRP_NC at a time.  DEP: launched as a programmatic dependent - the
 // block's first group's weight rows are prefetched into L2 before the wait (and, for IQ4_NL, loaded into registers).
 template<int TD, bool DEP = false, int KC = 0>
-__global__ void __launch_bounds__(256) native_down_multi_kernel(const unsigned long long* __restrict__ grp_ptr,
+__global__ void __launch_bounds__(256) native_down_multi_kernel(uint32_t* strip, const unsigned long long* __restrict__ grp_ptr,
                                                                 const int32_t* __restrict__ grp_start,
                                                                 const int32_t* __restrict__ n_groups,
                                                                 const int32_t* __restrict__ ent_dst,
                                                                 const block_q8_1* __restrict__ hq, NativeExpertLayout L,
                                                                 float* __restrict__ out) {
+    if (blockIdx.x == 0 && blockIdx.y == 0 && threadIdx.x == 0 && strip) {   // the step-9 strip site 1
+        *(volatile uint32_t*) (strip + 1) = (uint32_t) (*n_groups) | 0x00020000u;
+        __threadfence_system();
+    }
     const int ng = *n_groups;
     if (blockIdx.y >= ng) return;
     constexpr bool PRE = DEP && TD == 20;
@@ -3275,7 +3287,7 @@ void launch_mmvq(const uint8_t* W, size_t rb, const block_q8_1* X, float* y, int
 #include "gu2.cuh"
 
 template<int TG>
-void launch_gu(dim3 grid, cudaStream_t s, const unsigned long long* grp_ptr, const int32_t* grp_start,
+void launch_gu(dim3 grid, cudaStream_t s, uint32_t* strip, const unsigned long long* grp_ptr, const int32_t* grp_start,
                const int32_t* n_groups, const int32_t* ent_tok, const block_q8_1* X, const NativeExpertLayout& L,
                float* gate, float* up, bool allow_mma, bool rows2 = false) {
     if constexpr (TG == 18) {
@@ -3350,11 +3362,11 @@ bool down_sub8(const NativeExpertLayout& L) {
 }
 
 template<int TD>
-void launch_down(dim3 grid, cudaStream_t s, const unsigned long long* grp_ptr, const int32_t* grp_start,
+void launch_down(dim3 grid, cudaStream_t s, uint32_t* strip, const unsigned long long* grp_ptr, const int32_t* grp_start,
                  const int32_t* n_groups, const int32_t* ent_dst, const block_q8_1* hq, const NativeExpertLayout& L,
                  float* out, bool dep = false) {
-    if constexpr (!kSplit<TD>) native_down_kernel<TD><<<grid, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
-    else if (g_old_kernels) native_down_kernel<TD><<<grid, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
+    if constexpr (!kSplit<TD>) native_down_kernel<TD><<<grid, 256, 0, s>>>(strip, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
+    else if (g_old_kernels) native_down_kernel<TD><<<grid, 256, 0, s>>>(strip, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
     else if (!g_grouped_v1 && down_sub8<TD>(L)) {
         const dim3 g8((unsigned) ((L.n_embd + kDownSub8Rows - 1) / kDownSub8Rows), grid.y);
         if constexpr (TD == 40) {
@@ -3369,15 +3381,15 @@ void launch_down(dim3 grid, cudaStream_t s, const unsigned long long* grp_ptr, c
     }
     else if constexpr (TD == 39) {
         if (!g_grouped_v1 && L.n_ff == 2048) {
-            if (dep) launch_dependent(native_down_multi_kernel<39, true, 128>, grid, s, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
-            else native_down_multi_kernel<39, false, 128><<<grid, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
+            if (dep) launch_dependent(native_down_multi_kernel<39, true, 128>, grid, s, strip, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
+            else native_down_multi_kernel<39, false, 128><<<grid, 256, 0, s>>>(strip, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
             return;
         }
-        if (dep) launch_dependent(native_down_multi_kernel<39, true>, grid, s, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
-        else native_down_multi_kernel<39><<<grid, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
+        if (dep) launch_dependent(native_down_multi_kernel<39, true>, grid, s, strip, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
+        else native_down_multi_kernel<39><<<grid, 256, 0, s>>>(strip, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
     }
-    else if (dep) launch_dependent(native_down_multi_kernel<TD, true>, grid, s, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
-    else native_down_multi_kernel<TD><<<grid, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
+    else if (dep) launch_dependent(native_down_multi_kernel<TD, true>, grid, s, strip, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
+    else native_down_multi_kernel<TD><<<grid, 256, 0, s>>>(strip, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
 }
 
 }  // namespace
@@ -3393,7 +3405,7 @@ namespace {
 // MXFP8 at every row count (their bits are these kernels').
 constexpr int64_t kStreamWide = 160;
 template<int TY, int CT>
-__global__ void __launch_bounds__(256, CT == 1 ? 2 : 1) native_gu_stream_kernel(const unsigned long long* __restrict__ grp_ptr,
+__global__ void __launch_bounds__(256, CT == 1 ? 2 : 1) native_gu_stream_kernel(uint32_t* strip, const unsigned long long* __restrict__ grp_ptr,
                                                                                 const int32_t* __restrict__ grp_start,
                                                                                 const int32_t* __restrict__ n_groups,
                                                                                 const int32_t* __restrict__ ent_tok,
@@ -3401,6 +3413,10 @@ __global__ void __launch_bounds__(256, CT == 1 ? 2 : 1) native_gu_stream_kernel(
                                                                                 NativeExpertLayout L,
                                                                                 float* __restrict__ gate,
                                                                                 float* __restrict__ up) {
+    if (blockIdx.x == 0 && threadIdx.x == 0 && strip) {   // the step-9 strip site 0 (stream family)
+        *(volatile uint32_t*) (strip + 0) = (uint32_t) (*n_groups) | 0x00010000u;
+        __threadfence_system();
+    }
     extern __shared__ __align__(128) uint8_t gu_smem[];
     expert_stream_stage<TY, 2304, true, false, CT>((int) blockIdx.x, (int) gridDim.x, (int) threadIdx.x, gu_smem, grp_ptr,
                                                    grp_start, n_groups, ent_tok, xq, L, gate, up);
@@ -3447,11 +3463,11 @@ void stream_smem() {
 }
 
 template<int TY, int CT>
-void launch_gu_stream(cudaStream_t s, const unsigned long long* grp_ptr, const int32_t* grp_start, const int32_t* n_groups,
+void launch_gu_stream(cudaStream_t s, uint32_t* strip, const unsigned long long* grp_ptr, const int32_t* grp_start, const int32_t* n_groups,
                       const int32_t* ent_tok, const block_q8_1* X, const NativeExpertLayout& L, float* gate, float* up) {
     stream_smem();
     native_gu_stream_kernel<TY, CT><<<(CT == 1 ? 2 : 1) * sm_count(), 256, kNvSmemBytes<TY, 2304, true, CT>, s>>>(
-        grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);
+        strip, grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);
 }
 template<int TY, int CT>
 void launch_down_stream(cudaStream_t s, bool chain, const unsigned long long* grp_ptr, const int32_t* grp_start,
@@ -3464,11 +3480,11 @@ void launch_down_stream(cudaStream_t s, bool chain, const unsigned long long* gr
     else native_down_stream_kernel<TY, false, CT><<<gm, 256, smem, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
 }
 template<int TY>
-void gu_stream(int64_t cap_entries, cudaStream_t s, const unsigned long long* grp_ptr, const int32_t* grp_start,
+void gu_stream(int64_t cap_entries, cudaStream_t s, uint32_t* strip, const unsigned long long* grp_ptr, const int32_t* grp_start,
                const int32_t* n_groups, const int32_t* ent_tok, const block_q8_1* X, const NativeExpertLayout& L, float* gate,
                float* up) {
-    if (cap_entries < kStreamWide) launch_gu_stream<TY, 1>(s, grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);
-    else launch_gu_stream<TY, 2>(s, grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);
+    if (cap_entries < kStreamWide) launch_gu_stream<TY, 1>(s, strip, grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);
+    else launch_gu_stream<TY, 2>(s, strip, grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);
 }
 template<int TY>
 void down_stream(int64_t cap_entries, cudaStream_t s, bool chain, const unsigned long long* grp_ptr, const int32_t* grp_start,
@@ -3758,7 +3774,7 @@ template<Act ACT>
 void grouped_impl(const NativeExpertLayout& L, const unsigned long long* grp_ptr, const int32_t* grp_start,
                   const int32_t* n_groups, const int32_t* ent_dst, const int32_t* ent_tok, int64_t cap_groups,
                   int64_t cap_entries, const void* x_q8_1, void* scratch, float* out, void* stream,
-                  int64_t grid_groups, [[maybe_unused]] float limit) {
+                  int64_t grid_groups, [[maybe_unused]] float limit, uint32_t* dm_strip = nullptr) {
     constexpr bool CLAMP = ACT == Act::Clamp;
     if (cap_groups <= 0 || cap_entries <= 0) return;
     if (cpu::exl3_supported(L.gu_type)) {   // the EXL3 types have their own kernels and no clamp or softcap
@@ -3795,12 +3811,12 @@ void grouped_impl(const NativeExpertLayout& L, const unsigned long long* grp_ptr
         }
     } else if (!v1 && !g_old_kernels && L.gu_type == 40 && cap_entries >= kStreamWide && cap_groups <= kNvMaxGroups &&
                L.n_embd == 2304 && L.n_ff % 16 == 0) {
-        launch_gu_stream<40, 2>(s, grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);
+        launch_gu_stream<40, 2>(s, strip, grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);
     } else if (!v1 && !g_old_kernels && L.gu_type == 46 && cap_groups <= kNvMaxGroups && L.n_embd == 2304 && L.n_ff % 16 == 0) {
         gu_stream<46>(cap_entries, s, grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);   // every row count: its bits
     } else
     switch (L.gu_type) {
-#define GU_CASE(T) case T: launch_gu<T>(ggu, s, grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up, !v1, gu_rows2_on() && cap_entries <= 16); break;
+#define GU_CASE(T) case T: launch_gu<T>(ggu, s, dm_strip, grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up, !v1, gu_rows2_on() && cap_entries <= 16); break;
         GU_FMTS(GU_CASE)
 #undef GU_CASE
         default: basalt::log::error("basalt", "native_expert_grouped: gate/up type %d", L.gu_type); std::exit(1);
@@ -3855,7 +3871,7 @@ void grouped_impl(const NativeExpertLayout& L, const unsigned long long* grp_ptr
     } else if (!v1 && !g_old_kernels && L.d_type == 46 && cap_groups <= kNvMaxGroups && L.n_ff == 1152 && L.n_embd % 16 == 0) {
         down_stream<46>(cap_entries, s, chain, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);   // every row count: its bits
     } else switch (L.d_type) {
-#define DOWN_CASE(T) case T: launch_down<T>(gd, s, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out, chain); break;
+#define DOWN_CASE(T) case T: launch_down<T>(gd, s, dm_strip, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out, chain); break;
         D_FMTS(DOWN_CASE)
 #undef DOWN_CASE
         default: basalt::log::error("basalt", "native_expert_grouped: down type %d", L.d_type); std::exit(1);
@@ -3868,7 +3884,7 @@ void grouped_impl(const NativeExpertLayout& L, const unsigned long long* grp_ptr
 void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long* grp_ptr, const int32_t* grp_start,
                            const int32_t* n_groups, const int32_t* ent_dst, const int32_t* ent_tok, int64_t cap_groups,
                            int64_t cap_entries, const void* x_q8_1, void* scratch, float* out, void* stream,
-                           int64_t grid_groups) {
+                           int64_t grid_groups, uint32_t* dm_strip) {
     if (cpu::exl3_supported(L.gu_type)) {   // x_q8_1 holds the tokens' float rows (native_expert_act_rows)
         if (L.gelu || L.gate_softcap > 0.0f || L.up_softcap > 0.0f || L.swiglu_limit > 0.0f) {
             basalt::log::error("basalt", "native_expert_grouped: EXL3 type %d has no GELU gate, clamp or softcap", L.gu_type);
@@ -3880,16 +3896,16 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
     }
     if (L.gelu)
         grouped_impl<Act::Gelu>(L, grp_ptr, grp_start, n_groups, ent_dst, ent_tok, cap_groups, cap_entries, x_q8_1,
-                                scratch, out, stream, grid_groups, 0.0f);
+                                scratch, out, stream, grid_groups, 0.0f, dm_strip);
     else if (L.gate_softcap > 0.0f || L.up_softcap > 0.0f)
         grouped_impl<Act::Softcap>(L, grp_ptr, grp_start, n_groups, ent_dst, ent_tok, cap_groups, cap_entries, x_q8_1,
-                                   scratch, out, stream, grid_groups, 0.0f);
+                                   scratch, out, stream, grid_groups, 0.0f, dm_strip);
     else if (L.swiglu_limit > 0.0f)
         grouped_impl<Act::Clamp>(L, grp_ptr, grp_start, n_groups, ent_dst, ent_tok, cap_groups, cap_entries, x_q8_1, scratch,
-                                 out, stream, grid_groups, L.swiglu_limit);
+                                 out, stream, grid_groups, L.swiglu_limit, dm_strip);
     else
         grouped_impl<Act::Plain>(L, grp_ptr, grp_start, n_groups, ent_dst, ent_tok, cap_groups, cap_entries, x_q8_1, scratch,
-                                 out, stream, grid_groups, 0.0f);
+                                 out, stream, grid_groups, 0.0f, dm_strip);
 }
 
 void native_expert_grouped_clamped(const NativeExpertLayout& L, float swiglu_limit, const unsigned long long* grp_ptr,

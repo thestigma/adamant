@@ -111,6 +111,7 @@ bool Verifier::dm_init(std::string& err) {
               cudaMalloc((void**) &d->ctr, 64) == cudaSuccess && cudaMemset(d->ctr, 0, 64) == cudaSuccess &&
               cudaMemset(d->res1, 0xff, (size_t) LE * 4) == cudaSuccess &&
               mapped((size_t) d->rings * sizeof(DmRing), (void**) &d->h_ring, (void**) &d->m_ring) &&
+              mapped(64 * sizeof(uint32_t), (void**) &d->h_strip, (void**) &d->m_strip) &&
               mapped((size_t) d->rings * d->x_stride * 4, (void**) &d->h_x, (void**) &d->m_x) &&
               mapped((size_t) d->rings * d->xq_stride, (void**) &d->h_xq, (void**) &d->m_xq) &&
               mapped(256, (void**) &d->h_w, (void**) &d->m_w) &&
