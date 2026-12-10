@@ -497,6 +497,12 @@ void Verifier::set_plan_slot() {
 
 // Flag B only rises.
 void Verifier::raise_flag(uint32_t* flag, uint32_t value) {
+    // the step-9 audit: every other mapped-word raise in this file (publish_plan :513, the serve loop :245/
+    // :327/:350/:387) precedes its store with store_fence() so the rows it gates are GPU-visible before the
+    // doorbell; this atomic_ref CAS path raised h_flag_ un-fenced -- the combine4 WAITC block gated the
+    // lazy commit's cseen mark behind it (the layer-33 'kind 32' wedge class).
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    basalt::platform::store_fence();
     std::atomic_ref<uint32_t> f(*flag);
     uint32_t cur = f.load();
     while (cur < value && !f.compare_exchange_strong(cur, value)) {}

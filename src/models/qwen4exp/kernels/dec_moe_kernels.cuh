@@ -237,7 +237,7 @@ __global__ void dm_wait_kernel(const DmPlan* plan, const volatile uint32_t* peer
     unsigned long long t0 = 0;
     asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t0));
     if (plan->counts[2] > 0 && (trigger & 2) == 0)
-        while (*peer_done < ring) {
+        while (__ldcg((const unsigned int*) peer_done) < ring) {   // (same class: the peer's mapped doorbell)
             unsigned long long now;
             asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(now));
             if (now - t0 > 5000000000ull) {
@@ -248,7 +248,7 @@ __global__ void dm_wait_kernel(const DmPlan* plan, const volatile uint32_t* peer
             spin_pause();
         }
     if (plan->counts[3] > 0)
-        while (*host_flag < ring) {
+        while (__ldcg((const unsigned int*) host_flag) < ring) {   // the step-9 L1-stale fix (see native_moe.cu)
             unsigned long long now;
             asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(now));
             if (now - t0 > 5000000000ull) {
