@@ -150,7 +150,7 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
                                    float* __restrict__ output, int64_t n_embd, int k,
                                    const volatile uint32_t* tag_done = nullptr, uint32_t ring = 0,
                                    const volatile uint32_t* cpu_done = nullptr, unsigned* cpu_seen = nullptr,
-                                   const float* __restrict__ sh_gate = nullptr) {
+                                   const float* __restrict__ sh_gate = nullptr, const DmRing* ring_hdr = nullptr) {
     static_assert(!WAITC || (TAG && !DEP), "the CPU pool's word is waited for inside a plain launch");
     __shared__ int s_kind[16];
     // the next kernel (the hc read) may start its blocks and stage weights while this one waits
@@ -201,8 +201,11 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
         // as the wait kernel: every row after the pool's word when the layer has CPU entries (the peers' rows are not
         // polled while the pool reads its experts).  cpu_seen only ever steps through a window's rings in order, so
         // holding this ring means this ring's word was seen.
-        const bool cpu = plan->counts[3] > 0;
-        pmark = !cpu && plan->counts[2] > 0;   // only the peers' rows to wait for
+        // the step-9 root-cause fix: gate on the MAPPED ring header's counts mirror (host-visible,
+        // written by mode 1 before the doorbell's last block fences h_seq_) instead of the
+        // device-only DmPlan the mode-2 route can outrank by ~3 ms at the all-CPU boundary.
+        const bool cpu = ring_hdr != nullptr ? ring_hdr->ring_counts[3] > 0 : plan->counts[3] > 0;
+        pmark = !cpu && (ring_hdr != nullptr ? ring_hdr->ring_counts[2] > 0 : plan->counts[2] > 0);
         if (blockIdx.x == 0 && blockIdx.y == 0 && threadIdx.x == 0) {
             if (cpu) {
                 st_release_gpu(cpu_seen, ring | 0x80000000u);   // waiting for the pool
@@ -291,7 +294,7 @@ void dec_moe_combine(const float* parts, const float* peer_rows_m, const float* 
                      const float* weights, const float* shared, float* output, int64_t n_embd, int64_t k, int n_tok,
                      const volatile uint32_t* peer_done_m, const volatile uint32_t* host_flag_m, uint32_t ring,
                      void* stream, bool dep, const volatile uint32_t* tag_done, const volatile uint32_t* cpu_done,
-                     unsigned* cpu_seen, const float* shared_gate, uint32_t* strip) {
+                     unsigned* cpu_seen, const float* shared_gate, uint32_t* strip, const DmRing* ring_hdr) {
     if (!stream || n_embd <= 0 || k < 1 || k > 15 || n_tok < 1 ||
         (cpu_done != nullptr && (dep || tag_done == nullptr || cpu_seen == nullptr)))
         throw std::invalid_argument("dec_moe_combine requires a stream, width, 1..15 experts, tokens");
@@ -310,16 +313,16 @@ void dec_moe_combine(const float* parts, const float* peer_rows_m, const float* 
         unsigned* nseen = nullptr;
         if (cpu_done != nullptr)
             (void) cudaLaunchKernelEx(&cfg, dm_combine4_kernel<10, false, true, true>, strip, parts, peer_rows_m, cpu_rows_m, plan,
-                                      weights, shared, output, n_embd, ki, tag_done, ring, cpu_done, cpu_seen, shared_gate);
+                                      weights, shared, output, n_embd, ki, tag_done, ring, cpu_done, cpu_seen, shared_gate, ring_hdr);
         else if (dep && tag_done != nullptr)
             (void) cudaLaunchKernelEx(&cfg, dm_combine4_kernel<10, true, true>, strip, parts, peer_rows_m, cpu_rows_m, plan, weights,
-                                      shared, output, n_embd, ki, tag_done, ring, none, nseen, shared_gate);
+                                      shared, output, n_embd, ki, tag_done, ring, none, nseen, shared_gate, ring_hdr);
         else if (dep)
             (void) cudaLaunchKernelEx(&cfg, dm_combine4_kernel<10, true>, strip, parts, peer_rows_m, cpu_rows_m, plan, weights,
-                                      shared, output, n_embd, ki, none, 0u, none, nseen, shared_gate);
+                                      shared, output, n_embd, ki, none, 0u, none, nseen, shared_gate, ring_hdr);
         else
             (void) cudaLaunchKernelEx(&cfg, dm_combine4_kernel<10, false>, strip, parts, peer_rows_m, cpu_rows_m, plan, weights,
-                                      shared, output, n_embd, ki, none, 0u, none, nseen, shared_gate);
+                                      shared, output, n_embd, ki, none, 0u, none, nseen, shared_gate, ring_hdr);
         const auto error = cudaGetLastError();
         if (error != cudaSuccess) throw std::runtime_error(cudaGetErrorString(error));
         return;

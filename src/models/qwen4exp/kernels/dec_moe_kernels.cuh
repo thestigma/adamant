@@ -107,6 +107,13 @@ __global__ void __launch_bounds__(kDmThreads) dm_route_kernel(DmRouteArgs a) {
             r->n_vram = s_ne;
             r->n_peer = s_npeer;
             r->n_cpu = s_ncpu;
+            // the step-9: the counts mirror lands in the SAME mapped header the doorbell's
+            // last-block __threadfence_system() orders -- the combine's gate below reads it
+            // instead of the racing device DmPlan.
+            r->ring_counts[0] = s_ng;
+            r->ring_counts[1] = s_ne;
+            r->ring_counts[2] = npeers;
+            r->ring_counts[3] = s_ncpu;
         }
         if (pub) {
             __syncthreads();   // s_ne is final

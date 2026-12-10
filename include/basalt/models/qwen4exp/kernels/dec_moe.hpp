@@ -37,6 +37,13 @@ struct DmRing {
 /// CUDA0's grouped plan (native_expert_grouped's lists) and every entry's tier, on the device.
 struct DmPlan {
     int32_t counts[4];               ///< [0] VRAM groups, [1] VRAM entries, [2] every peer's entries, [3] CPU entries
+    // the step-9 root cause: mode 2 (ring_hi_) rings h_seq_ while mode 1's counts write to the
+    // device-only DmPlan is still in flight on cs_ -- the ring-33 combine read counts[3]=0 (the
+    // pre-zeroed word) despite the host h_ring mirror showing CPU 80 (E1b: ring 33 observed at
+    // 231 ms, 3 ms after ring 32, during the slow-pool queue drain). The combine's cpu/pmark gate
+    // now reads THIS mapped header (host-visible, written before the doorbell's last block), while
+    // rows/ptr/kind keep using the device plan (ordered behind the :203 ev_ring_join_ wait).
+    int32_t ring_counts[4];
     int32_t start[kDmCap + 1];
     int32_t dst[kDmCap];
     int32_t tok[kDmCap];
@@ -292,6 +299,7 @@ void dec_moe_combine(const float* parts, const float* peer_rows_m, const float* 
                      const volatile uint32_t* peer_done_m, const volatile uint32_t* host_flag_m, uint32_t ring,
                      void* stream, bool dep = false, const volatile uint32_t* tag_done = nullptr,
                      const volatile uint32_t* cpu_done = nullptr, unsigned int* cpu_seen = nullptr,
-                     const float* shared_gate = nullptr, uint32_t* strip = nullptr);
+                     const float* shared_gate = nullptr, uint32_t* strip = nullptr,
+                     const DmRing* ring_hdr = nullptr);
 
 }  // namespace basalt::kernels
