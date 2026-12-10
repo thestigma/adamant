@@ -387,7 +387,7 @@ __device__ void dm_glue_ring_pub(const DmRouteArgs& a, const void* xq, int tid, 
                 const unsigned long long t = dm_now();
                 if (t0 == 0) t0 = t;
                 else if (t - t0 > 5000000000ull) {   // the up arrival is lost: name it, publish with what landed
-                    unsigned long long* const aw = basalt::kernels::wait_abort_device_word();
+                    unsigned long long* const aw = a.abort;   // host-resolved at the dec_moe_route launch
                     if (aw != nullptr && atomicCAS(aw, 0ull, wait_abort_code_of(
                             kWaitRingPub, 2u, 0u, a.ring)) == 0ull) __threadfence_system();
                     break;
@@ -407,7 +407,7 @@ __device__ void dm_glue_ring_pub(const DmRouteArgs& a, const void* xq, int tid, 
                 const unsigned long long t = dm_now();
                 if (t0 == 0) t0 = t;
                 else if (t - t0 > 5000000000ull) {
-                    unsigned long long* const aw = basalt::kernels::wait_abort_device_word();
+                    unsigned long long* const aw = a.abort;   // host-resolved at the dec_moe_route launch
                     if (aw != nullptr && atomicCAS(aw, 0ull, wait_abort_code_of(
                             kWaitRingPub, 0u, 0u, a.ring)) == 0ull) __threadfence_system();
                     break;
@@ -426,7 +426,7 @@ __device__ void dm_glue_ring_pub(const DmRouteArgs& a, const void* xq, int tid, 
                 const unsigned long long t = dm_now();
                 if (t0 == 0) t0 = t;
                 else if (t - t0 > 5000000000ull) {
-                    unsigned long long* const aw = basalt::kernels::wait_abort_device_word();
+                    unsigned long long* const aw = a.abort;   // host-resolved at the dec_moe_route launch
                     if (aw != nullptr && atomicCAS(aw, 0ull, wait_abort_code_of(
                             kWaitRingPub, 1u, 0u, a.ring)) == 0ull) __threadfence_system();
                     break;
@@ -738,8 +738,7 @@ __global__ void __launch_bounds__(256, 4) dm_glue_gu1_kernel(DmGlueArgs a, Nativ
                     const unsigned long long t = dm_now();
                     if (t0 == 0) t0 = t;
                     else if (t - t0 > 1000000000ull) {   // the counts are lost: name it, plan on stale rows
-                        unsigned long long* const aw = basalt::kernels::wait_abort_device_word();
-                        if (aw != nullptr && atomicCAS(aw, 0ull, wait_abort_code_of(
+                        if (a.ring.abort != nullptr && atomicCAS(a.ring.abort, 0ull, wait_abort_code_of(
                                 kWaitRingPub, 3u, 0u, a.ring.ring)) == 0ull) __threadfence_system();
                         break;
                     }
@@ -752,8 +751,7 @@ __global__ void __launch_bounds__(256, 4) dm_glue_gu1_kernel(DmGlueArgs a, Nativ
                     const unsigned long long t = dm_now();
                     if (t0 == 0) t0 = t;
                     else if (t - t0 > 1000000000ull) {   // the ids are lost: name it, route on what landed
-                        unsigned long long* const aw = basalt::kernels::wait_abort_device_word();
-                        if (aw != nullptr && atomicCAS(aw, 0ull, wait_abort_code_of(
+                        if (a.ring.abort != nullptr && atomicCAS(a.ring.abort, 0ull, wait_abort_code_of(
                                 kWaitRingPub, 4u, 0u, a.ring.ring)) == 0ull) __threadfence_system();
                         break;
                     }
