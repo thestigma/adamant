@@ -389,23 +389,50 @@ bool hc8_gr_read_multi(const FusedGrArgs* a, int n_tok, int64_t n_embd, int64_t 
     const unsigned zmax = (unsigned) (MT / TILE);
     const unsigned want_rows = (zmax + 1) * rows;
     if (s_part == nullptr || s_rows < want_rows) {
-        if (s_part) { cudaFree(s_part); cudaFree(s_done); }
         const size_t bytes = (size_t) (zmax + 1) * rows * (MAX_HC + 1) * TILE * sizeof(float);
-        const cudaError_t e1 = cudaMalloc(&s_part, bytes);
-        const cudaError_t e2 = e1 == cudaSuccess ? cudaMalloc(&s_done, (size_t) (zmax + 1) * rows * sizeof(unsigned int)) : e1;
-        const cudaError_t e3 = e2 == cudaSuccess ? cudaMemset(s_done, 0, (size_t) (zmax + 1) * rows * sizeof(unsigned int)) : e2;
-        if (e1 != cudaSuccess || e2 != cudaSuccess || e3 != cudaSuccess) {
-            size_t free_b = 0, total_b = 0;
-            (void) cudaMemGetInfo(&free_b, &total_b);
-            basalt::log::error("basalt", "hc8_gr_read: the partial scratch allocation failed (part %s, done %s, memset %s; "
-                                         "%zu bytes requested, %zu MiB free of %zu MiB)",
-                         cudaGetErrorString(e1), cudaGetErrorString(e2), cudaGetErrorString(e3),
-                         bytes, free_b >> 20, total_b >> 20);
-            std::exit(1);
+        const size_t cbytes = (size_t) (zmax + 1) * rows * sizeof(unsigned int);
+        cudaStreamCaptureStatus cap = cudaStreamCaptureStatusNone;
+        (void) cudaStreamIsCapturing(st, &cap);
+        if (cap != cudaStreamCaptureStatusNone) {
+            // the first gr_read landed inside a window capture (the rebase's graph-capture order): a plain
+            // cudaMalloc/memset is illegal mid-capture (cudaErrorStreamCaptureUnsupported, the exact
+            // 'operation not permitted when stream is capturing' this lane died with). The async pool forms
+            // graph-owned nodes; the counters' zero-init is a capture-legal memsetAsync node in stream order.
+            // The scratch lives for the process (the graph's alloc node has no free node); the static cache
+            // keeps the pre-capture path's single-allocation contract for every later launch.
+            float* np = nullptr; unsigned int* nd = nullptr;
+            const cudaError_t e1 = cudaMallocAsync((void**) &np, bytes, st);
+            const cudaError_t e2 = e1 == cudaSuccess ? cudaMallocAsync((void**) &nd, cbytes, st) : e1;
+            const cudaError_t e3 = e2 == cudaSuccess ? cudaMemsetAsync(nd, 0, cbytes, st) : e2;
+            if (e1 != cudaSuccess || e2 != cudaSuccess || e3 != cudaSuccess) {
+                size_t free_b = 0, total_b = 0;
+                (void) cudaMemGetInfo(&free_b, &total_b);
+                basalt::log::error("basalt", "hc8_gr_read: the partial scratch allocation failed (capture path: part %s, done %s, memset %s; "
+                                             "%zu bytes requested, %zu MiB free of %zu MiB)",
+                             cudaGetErrorString(e1), cudaGetErrorString(e2), cudaGetErrorString(e3),
+                             bytes, free_b >> 20, total_b >> 20);
+                std::exit(1);
+            }
+            p.part = np; p.done = nd;
+        } else {
+            if (s_part) { cudaFree(s_part); cudaFree(s_done); }
+            const cudaError_t e1 = cudaMalloc(&s_part, bytes);
+            const cudaError_t e2 = e1 == cudaSuccess ? cudaMalloc(&s_done, cbytes) : e1;
+            const cudaError_t e3 = e2 == cudaSuccess ? cudaMemset(s_done, 0, cbytes) : e2;
+            if (e1 != cudaSuccess || e2 != cudaSuccess || e3 != cudaSuccess) {
+                size_t free_b = 0, total_b = 0;
+                (void) cudaMemGetInfo(&free_b, &total_b);
+                basalt::log::error("basalt", "hc8_gr_read: the partial scratch allocation failed (part %s, done %s, memset %s; "
+                                             "%zu bytes requested, %zu MiB free of %zu MiB)",
+                             cudaGetErrorString(e1), cudaGetErrorString(e2), cudaGetErrorString(e3),
+                             bytes, free_b >> 20, total_b >> 20);
+                std::exit(1);
+            }
+            s_rows = want_rows;
+            p.part = s_part; p.done = s_done;
         }
-        s_rows = want_rows;
-    }
-    p.part = s_part; p.done = s_done;
+    } else
+        p.part = s_part; p.done = s_done;
     const unsigned cols = (unsigned) ((n_embd + UP_THREADS / 32 - 1) / (UP_THREADS / 32));
     // whole tiles of 8 tokens side by side in one launch pair, then the rest: every token's values are the same
     // operations whatever its tile or the window's width
