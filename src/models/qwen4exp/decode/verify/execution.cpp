@@ -497,15 +497,17 @@ void Verifier::set_plan_slot() {
 
 // Flag B only rises.
 void Verifier::raise_flag(uint32_t* flag, uint32_t value) {
-    // the step-9 audit: every other mapped-word raise in this file (publish_plan :513, the serve loop :245/
-    // :327/:350/:387) precedes its store with store_fence() so the rows it gates are GPU-visible before the
-    // doorbell; this atomic_ref CAS path raised h_flag_ un-fenced -- the combine4 WAITC block gated the
-    // lazy commit's cseen mark behind it (the layer-33 'kind 32' wedge class).
-    std::atomic_thread_fence(std::memory_order_seq_cst);
+    // the step-9 root cause of the layer-33 'kind 32' wedge: the old CAS loop entered with `cur` loaded
+    // BEFORE the pool's row writes and kept hitting its own cached line -- Windows x86 leaves the store
+    // pending in the store buffer until a later site fences, so the GPU's poll of h_flag_ read the
+    // previous layer's value forever (the first layer with CPU entries; every sibling raise --
+    // :245/:327/:350/:387/publish_plan -- fences between the load and the store, and never wedged).
+    // Same idiom as publish_plan now: fresh load, store_fence, single volatile store (monotonic: only
+    // ever raises).
+    const uint32_t cur = *(const volatile uint32_t*) flag;
+    if (cur >= value) return;
     basalt::platform::store_fence();
-    std::atomic_ref<uint32_t> f(*flag);
-    uint32_t cur = f.load();
-    while (cur < value && !f.compare_exchange_strong(cur, value)) {}
+    *(volatile uint32_t*) flag = value;
 }
 
 // The PCIe groups are planned: raise flag B for the layer (the graph waits for it before staging them).
