@@ -473,7 +473,7 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
     uint32_t v;
     while (!tier_wait(v = __ldcg(stop)) && v != stop_value) {
         asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(tn));
-        if (tn - tb > 5000000000ull) {   // 5 s: the combine's mark never landed
+        if (tn - tb > 60000000000ull) {   // 60 s (the step-9 probe): outlasts a cold first CPU-tier pool dispatch
             if (aw != nullptr && atomicCAS((unsigned long long*) aw, 0ull,
                     wait_abort_code_of(kWaitLazyTier, (unsigned) v, 0u, (unsigned) stop_value)) == 0ull)
                 __threadfence_system();

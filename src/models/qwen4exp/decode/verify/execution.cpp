@@ -296,7 +296,7 @@ int Verifier::serve_poll(PoolMultiFn pool, void* user, std::string& err) {
                     return -1;
                 }
             }
-            if (now - fl_.wait_t0 > std::chrono::seconds(20)) {
+            if (now - fl_.wait_t0 > std::chrono::seconds(120)) {   // the step-9 probe: 20 s could not cover a cold first CPU-tier dispatch
                 // the caller ends the engine; no spin kernel may outlive it
                 const std::string words = dm_note();   // read before the release overwrites them
                 const bool drained = release_gpu_waits(5000);
