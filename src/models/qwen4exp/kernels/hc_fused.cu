@@ -273,10 +273,22 @@ __device__ __forceinline__ void cta_signal(unsigned* ctr, int tid) {
         atomicAdd(ctr, 1u);
     }
 }
+// the step-9 bound helper: %globaltimer nanoseconds (same clock as dec_moe's dm_now)
+__device__ __forceinline__ unsigned long long hc_now_ns() {
+    unsigned long long t;
+    asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
+    return t;
+}
 // fence false: the acquire load and the barrier order the CTA's later accesses (no full fence)
 __device__ __forceinline__ void cta_wait(const unsigned* ctr, unsigned target, int tid, bool fence = true) {
     if (tid == 0) {
-        while (ld_acquire(ctr) < target) {}
+        // the step-9 bound (the hc_fused_read surface is v0.7.1-new -- the old engine's kFusedGrMaxT=8
+        // capture order never ran it): a lost or stale signal must not pin the GPU forever
+        const unsigned long long t0 = hc_now_ns();
+        while (ld_acquire(ctr) < target) {
+            if (hc_now_ns() - t0 > 5000000000ull) break;   // 5 s
+            __nanosleep(32);
+        }
         if (fence) __threadfence();
     }
     __syncthreads();
