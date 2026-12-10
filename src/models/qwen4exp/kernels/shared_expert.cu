@@ -117,14 +117,14 @@ void swiglu_down(const NativeSharedWeights& nw, const float* gate, const float* 
 
 void shared_expert_multi(int n_tok, const float* x, const NativeSharedWeights& nw,
                          const uint16_t* gate_inp_bf16, float* gate, float* up, float* g, float* out, int64_t n_embd,
-                         int64_t n_ff, void* stream, void* g_ready) {
+                         int64_t n_ff, void* stream, void* g_ready, uint32_t* strip) {
     if (n_tok > kSharedMultiRows) {   // a wider window by calls of kSharedMultiRows rows: every row's arithmetic is its own
         for (int t0 = 0; t0 < n_tok; t0 += kSharedMultiRows) {
             NativeSharedWeights c = nw;
             c.q8_1 = static_cast<uint8_t*>(nw.q8_1) + (size_t) t0 * (size_t) (n_embd / 32) * 36;
             shared_expert_multi(std::min(kSharedMultiRows, n_tok - t0), x + (size_t) t0 * n_embd, c, gate_inp_bf16,
                                 gate + (size_t) t0 * n_ff, up + (size_t) t0 * n_ff, g + t0, out + (size_t) t0 * n_embd, n_embd,
-                                n_ff, stream, g_ready);
+                                n_ff, stream, g_ready, strip);
         }
         return;
     }
@@ -157,6 +157,8 @@ void shared_expert_multi(int n_tok, const float* x, const NativeSharedWeights& n
         sigmoid_scale_rows_kernel<<<dim3((unsigned) ((n_embd + THREADS - 1) / THREADS), 1u), THREADS, 0, cs>>>(
             out, g, (int) n_embd);
     }
+    if (strip)   // the step-9 strip site 6: the live side chain's gate/up/down/gate-row launches were enqueued
+        *(volatile uint32_t*) (strip + 6) = (uint32_t) n_tok | 0x00400000u;
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) throw std::runtime_error(std::string("shared_expert_multi: ") + cudaGetErrorString(e));
 }
