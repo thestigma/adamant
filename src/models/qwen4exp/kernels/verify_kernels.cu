@@ -463,7 +463,7 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
     // the step-9 bound (the consult's H7): `stop` is the device-only `cseen` word -- neither the abort word nor
     // the host release reaches the old spin, and it sits on the main stream's critical path via lz_join_.
     // 5 s of retries, then name the site in the sticky word (kind = the last observed stop value).
-    unsigned long long* const aw = basalt::kernels::wait_abort_device_word();
+    unsigned long long* const aw = const_cast<unsigned long long*>(pf.abort);   // host-resolved at the launch
     unsigned long long tn = 0;
     asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(tn));
     const unsigned long long tb = tn;
@@ -1055,8 +1055,10 @@ void gdn_commit_lazy(const GdnCommitLayers& a, CommitCtl* ctl, int must_layers, 
                      uint32_t stop_value, void* stream, int blocks, const GdnLazyPf* pf) {
     if (a.n_layers <= 0) return;
     const int conv_blocks = (a.C + 32 * RG - 1) / (32 * RG);
+    GdnLazyPf pf_copy = pf != nullptr ? *pf : GdnLazyPf{};
+    if (pf_copy.abort == nullptr) pf_copy.abort = basalt::kernels::wait_abort_device_word();   // __host__ resolve
     gdn_commit_lazy_kernel<<<(unsigned) (blocks > 0 ? blocks : 1), dim3(32, RG), 0, (cudaStream_t) stream>>>(
-        a, conv_blocks, ctl, must_layers, stop, stop_value, pf != nullptr ? *pf : GdnLazyPf{});
+        a, conv_blocks, ctl, must_layers, stop, stop_value, pf_copy);
     check("gdn_commit_lazy");
 }
 

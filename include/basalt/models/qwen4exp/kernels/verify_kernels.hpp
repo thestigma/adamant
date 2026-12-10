@@ -81,7 +81,10 @@ void gdn_commit_finish(const GdnCommitLayers& a, CommitCtl* ctl, void* stream, i
 // when a layer has more ranges than this
 constexpr int kLazyPfRanges = 12;
 struct GdnLazyPf {
-    const void* p[kLazyPfRanges] = {};   ///< byte ranges (16-byte multiples) in the order they are used; empty ones last
+    const void* p[kLazyPfRanges] = {    /// the step-9 bound's sticky word (wait_abort.hpp, host-resolved at the launch): gdn_commit_lazy's
+    /// tier_wait (the H7 suspect: device-only cseen, invisible to release_gpu_waits) names itself there.
+    const unsigned long long* abort = nullptr;
+};   ///< byte ranges (16-byte multiples) in the order they are used; empty ones last
     uint64_t n[kLazyPfRanges] = {};
     const int32_t* ids = nullptr;
     int n_ids = 0, n_expert = 0;

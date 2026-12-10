@@ -71,6 +71,9 @@ struct HcFusedArgs {
     /// all), the top-10 adds one to pub_ctr[1] once the ids and weights are, and the last up slice adds one to
     /// pub_ctr[2] once mixed is complete.  Null: no counts.
     unsigned* pub_ctr = nullptr;
+    /// the step-9 bound's sticky word (wait_abort.hpp, resolved by the host at the launch: the accessor is
+    /// __host__-only). cta_wait's and tagged_settle's 5 s breaks name themselves there. Null: break only.
+    unsigned long long* abort = nullptr;
     /// 8-bit copies of w_down / w_up / w_inject (int8, one f16 scale per 32 consecutive values of a row); null: found
     /// from the copies hc8_prepare / hc8_register registered for the bf16 matrices (every read needs them).
     const int8_t* q_down = nullptr;

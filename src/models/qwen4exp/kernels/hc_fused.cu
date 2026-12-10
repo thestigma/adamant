@@ -254,7 +254,8 @@ __device__ __forceinline__ void st_tagged(unsigned long long* p, float v, unsign
 }
 // Reads again, all together, every value of w whose tag is not `tag` (addr(i): its address), until none is missing.
 template <int M, class F>
-__device__ __forceinline__ void tagged_settle(unsigned long long (&w)[M], unsigned tag, const F& addr) {
+__device__ __forceinline__ void tagged_settle(unsigned long long (&w)[M], unsigned tag, const F& addr,
+                                              unsigned long long* abort = nullptr) {
     // the step-9 bound: a lost tagged publish must not spin the kernel forever (the serve's 'GPU did not finish
     // within 5 s' class) -- 5 s of retries, then proceed with the last-read values (diagnosable wrongness
     // beats an unkillable wedge)
@@ -272,7 +273,11 @@ __device__ __forceinline__ void tagged_settle(unsigned long long (&w)[M], unsign
         if (bad) {
             unsigned long long now;
             asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(now));
-            if (now - t0 > 5000000000ull) break;   // 5 s
+            if (now - t0 > 5000000000ull) {   // 5 s: name the lost tagged publish (proceed on last-read values)
+                if (abort != nullptr && atomicCAS(abort, 0ull, wait_abort_code_of(
+                        kWaitHcFused, 1u, 0u, (unsigned) blockIdx.x)) == 0ull) __threadfence_system();
+                break;
+            }
         }
     } while (bad);
 }
@@ -291,15 +296,15 @@ __device__ __forceinline__ unsigned long long hc_now_ns() {
     return t;
 }
 // fence false: the acquire load and the barrier order the CTA's later accesses (no full fence)
-__device__ __forceinline__ void cta_wait(const unsigned* ctr, unsigned target, int tid, bool fence = true) {
+__device__ __forceinline__ void cta_wait(const unsigned* ctr, unsigned target, int tid, bool fence = true,
+                                         unsigned long long* abort = nullptr) {
     if (tid == 0) {
         // the step-9 bound (the hc_fused_read surface is v0.7.1-new -- the old engine's kFusedGrMaxT=8
         // capture order never ran it): a lost or stale signal must not pin the GPU forever
         const unsigned long long t0 = hc_now_ns();
         while (ld_acquire(ctr) < target) {
             if (hc_now_ns() - t0 > 5000000000ull) {   // 5 s: name the lost CTA signal
-                unsigned long long* const aw = basalt::kernels::wait_abort_device_word();
-                if (aw != nullptr && atomicCAS(aw, 0ull, wait_abort_code_of(
+                if (abort != nullptr && atomicCAS(abort, 0ull, wait_abort_code_of(
                         kWaitHcFused, 0u, 0u, (unsigned) blockIdx.x)) == 0ull) __threadfence_system();
                 break;
             }

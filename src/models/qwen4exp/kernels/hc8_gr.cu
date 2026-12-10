@@ -54,6 +54,7 @@ struct Hc8Gr {
     float eps;
     float* part;        // [z][grp][MAX_HC + 1][TT]: the streams' partials (the cluster's shared memory, in global)
     unsigned int* done;  // [z][grp]: the rows' monotonic arrival counters (never reset; each launch spins to the next multiple of gridDim.x)
+    unsigned long long* abort;   // the sticky word from FusedGrArgs::abort (the 1 s bound names itself there)
 };
 
 __device__ __forceinline__ float s8(uint32_t w, int j) { return (float) (int) (int8_t) (w >> (8 * j)); }
@@ -197,8 +198,7 @@ __device__ void hc8_down(const Hc8Gr& p, int c, int grp) {
                 asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
                 if (t0 == 0) t0 = t;
                 else if (t - t0 > 1000000000ull) {   // 1 s: name the lost row arrival (invisible to release_gpu_waits)
-                    unsigned long long* const aw = basalt::kernels::wait_abort_device_word();
-                    if (aw != nullptr && atomicCAS(aw, 0ull, wait_abort_code_of(
+                    if (p.abort != nullptr && atomicCAS(p.abort, 0ull, wait_abort_code_of(
                             kWaitHc8Gr, 0u, 0u, row)) == 0ull) __threadfence_system();
                     break;
                 }
@@ -383,7 +383,7 @@ bool hc8_gr_read_multi(const FusedGrArgs* a, int n_tok, int64_t n_embd, int64_t 
     p.qu = vu.q; p.su = vu.s; p.su_row = vu.srow;
     if (inj) { p.qi = vi.q; p.si = vi.s; p.si_row = vi.srow; }
     p.T = n_tok; p.n = (int) n_embd; p.hc = (int) hc; p.lr = vd.rows; p.ninj = inj ? (int) hc : 0;
-    p.apply = a[0].apply; p.eps = a[0].eps;
+    p.apply = a[0].apply; p.eps = a[0].eps; p.abort = a[0].abort;
     cudaStream_t st = (cudaStream_t) stream;
     const unsigned rows = (unsigned) ((p.lr + p.ninj + DOWN_ROWS - 1) / DOWN_ROWS);
     // the down kernel's cross-CTA partials (the cluster's shared memory, in global) and the rows' arrival counters,

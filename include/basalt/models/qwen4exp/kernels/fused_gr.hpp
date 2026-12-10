@@ -36,6 +36,10 @@ struct FusedGrArgs {
     float* rs = nullptr;               ///< workspace, hc floats
     float* inject_out = nullptr;       ///< hc floats (when w_inject)
     float* mixed = nullptr;            ///< n_embd
+    /// the step-9 bound's sticky word (wait_abort.hpp's device word, resolved by the host at the launch:
+    /// wait_abort_device_word() is __host__-only, so kernels take the pointer through the args, like
+    /// gdn_commit()'s abort). Null when unavailable: the bound then only breaks (never writes).
+    unsigned long long* abort = nullptr;
 };
 
 bool fused_gr_supported(int64_t n_embd, int64_t hc, int64_t hc_lr);

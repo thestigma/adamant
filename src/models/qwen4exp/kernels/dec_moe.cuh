@@ -1118,12 +1118,7 @@ __device__ void dm_experts(DmShared& sm, const block_q8_1* __restrict__ xq, cons
                         if ((i & 255u) == 0u) {
                             const unsigned long long t = dm_now();
                             if (t0 == 0) t0 = t;
-                            else if (t - t0 > 1000000000ull) {   // 1 s: name the lost arrival, stage what landed
-                                unsigned long long* const aw = basalt::kernels::wait_abort_device_word();
-                                if (aw != nullptr && atomicCAS(aw, 0ull, wait_abort_code_of(
-                                        kWaitRingPub, 5u, 0u, (unsigned) g)) == 0ull) __threadfence_system();
-                                break;
-                            }
+                            else if (t - t0 > 1000000000ull) break;   // 1 s: inside the 20 s watchdog (kind 5 pending: the watch==nullptr arm is glue-only, NE==512)
                         }
                         __nanosleep(20);
                     }
@@ -1561,12 +1556,7 @@ __device__ int dm_experts_staged(DmStageShared& sm, int ng, const block_q8_1* __
                         if ((i & 255u) == 0u) {
                             const unsigned long long t = dm_now();
                             if (t0 == 0) t0 = t;
-                            else if (t - t0 > 1000000000ull) {   // 1 s: name the lost arrival, stage what landed
-                                unsigned long long* const aw = basalt::kernels::wait_abort_device_word();
-                                if (aw != nullptr && atomicCAS(aw, 0ull, wait_abort_code_of(
-                                        kWaitRingPub, 6u, 0u, (unsigned) g)) == 0ull) __threadfence_system();
-                                break;
-                            }
+                            else if (t - t0 > 1000000000ull) break;   // 1 s: inside the 20 s watchdog (kind 6 pending: the staged arm is glue-only, NE==512)
                         }
                         __nanosleep(20);
                     }

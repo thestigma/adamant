@@ -30,6 +30,9 @@ struct PkMoeArgs {
     /// the shared rows are final once sync[1] is nonzero (pk_moe_shared_done); false: they are final at launch
     bool shared_flag = false;
     unsigned long long* trace = nullptr;         ///< device: PK_T_SLOTS words of stage stamps, or null
+    /// the step-9 bound's sticky word (wait_abort.hpp, host-resolved at the launch: the accessor is
+    /// __host__-only). The done[g] and shared-flag 5 s breaks name themselves there. Null: break only.
+    unsigned long long* abort = nullptr;
 };
 
 /// Stage-stamp slots of PkMoeArgs::trace (device nanosecond clock; *_MIN slots start at ~0, the rest at 0).

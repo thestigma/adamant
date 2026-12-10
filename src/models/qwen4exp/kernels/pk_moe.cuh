@@ -165,8 +165,7 @@ __global__ void __launch_bounds__(256, 2) pk_moe_kernel(PkMoeArgs a, NativeExper
                 const unsigned long long t0 = pk_now();
                 while (ld_acquire_gpu(done + g) < (unsigned) nx) {
                     if (pk_now() - t0 > 5000000000ull) {   // 5 s: name the lost group arrival
-                        unsigned long long* const aw = basalt::kernels::wait_abort_device_word();
-                        if (aw != nullptr && atomicCAS(aw, 0ull, wait_abort_code_of(
+                        if (a.abort != nullptr && atomicCAS(a.abort, 0ull, wait_abort_code_of(
                                 kWaitRingPub, 9u, 0u, (unsigned) g)) == 0ull) __threadfence_system();
                         break;
                     }
@@ -213,8 +212,7 @@ __global__ void __launch_bounds__(256, 2) pk_moe_kernel(PkMoeArgs a, NativeExper
                     const unsigned long long t0 = pk_now();
                     while (ld_acquire_gpu(a.sync + kPkSyncShared) == 0u) {
                         if (pk_now() - t0 > 5000000000ull) {   // 5 s: name the lost shared-expert flag
-                            unsigned long long* const aw = basalt::kernels::wait_abort_device_word();
-                            if (aw != nullptr && atomicCAS(aw, 0ull, wait_abort_code_of(
+                            if (a.abort != nullptr && atomicCAS(a.abort, 0ull, wait_abort_code_of(
                                     kWaitRingPub, 10u, 0u, (unsigned) sp)) == 0ull) __threadfence_system();
                             break;
                         }

@@ -8,12 +8,14 @@ namespace basalt::kernels {
 int dec_moe_route_blocks(int n_tok, int n_embd) { return 1 + (n_tok * n_embd + kDmThreads - 1) / kDmThreads; }
 
 void dec_moe_route(const DmRouteArgs& a, void* stream) {
+    DmRouteArgs aa = a;
+    if (aa.abort == nullptr) aa.abort = basalt::kernels::wait_abort_device_word();   // __host__ resolve (S1)
     if (a.n_tok * a.k > kDmCap || a.n_embd % kDmThreads != 0) {
         basalt::log::error("basalt", "dec_moe_route: %d entries / n_embd %d", a.n_tok * a.k, a.n_embd);
         std::exit(1);
     }
     const dim3 grid((unsigned) dec_moe_route_blocks(a.n_tok, a.n_embd));
-    dm_route_kernel<<<grid, kDmThreads, 0, (cudaStream_t) stream>>>(a);
+    dm_route_kernel<<<grid, kDmThreads, 0, (cudaStream_t) stream>>>(aa);
     check("dec_moe_route");
 }
 
@@ -131,7 +133,7 @@ __global__ void dm_mix_publish_kernel(const uint4* __restrict__ xq, int n16, con
     }
 }
 
-__global__ void dm_mix_wait_kernel(const volatile uint32_t* done_m, uint32_t ring) {
+__global__ void dm_mix_wait_kernel(const volatile uint32_t* done_m, uint32_t ring, unsigned long long* abort) {
     // the step-9 bound: this mapped-word spin has no abort check -- on the CPU-tier shape (entries: VRAM 0,
     // peer 0, CPU 80) a lost pool publish wedged the graph where every bounded wait could be host-released
     unsigned long long t0 = 0;
@@ -140,8 +142,7 @@ __global__ void dm_mix_wait_kernel(const volatile uint32_t* done_m, uint32_t rin
         unsigned long long now;
         asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(now));
         if (now - t0 > 5000000000ull) {   // 5 s: name the lost pool publish (no DmWatch on this kernel)
-            unsigned long long* const aw = basalt::kernels::wait_abort_device_word();
-            if (aw != nullptr && atomicCAS(aw, 0ull, wait_abort_code_of(
+            if (abort != nullptr && atomicCAS(abort, 0ull, wait_abort_code_of(
                     kWaitRingPub, 7u, 0u, ring)) == 0ull) __threadfence_system();
             break;
         }
@@ -157,10 +158,12 @@ void dec_moe_mix_publish(const void* xq, const float* x, int n_tok, int n_embd, 
     const uint32_t word = ring | (uint32_t) n_tok << 16 | (work ? 1u << 30 : 0u);
     dm_mix_publish_kernel<<<1, 256, 0, (cudaStream_t) stream>>>((const uint4*) xq, n16, (const uint4*) x, x16, (uint4*) xq_m,
                                                                 (uint4*) x_m, seq_m, word);
+    (void) 0;
     check("dec_moe_mix_publish");
 }
 
-__global__ void dm_mix_combine_kernel(const volatile uint32_t* done_m, uint32_t ring, const float* part_m, float* out, int count) {
+__global__ void dm_mix_combine_kernel(const volatile uint32_t* done_m, uint32_t ring, const float* part_m, float* out, int count,
+                                      unsigned long long* abort) {
     if (threadIdx.x == 0) {
         // the step-9 bound (same class as dm_mix_wait_kernel: no abort word on this mapped spin)
         unsigned long long t0 = 0;
@@ -169,8 +172,7 @@ __global__ void dm_mix_combine_kernel(const volatile uint32_t* done_m, uint32_t 
             unsigned long long now;
             asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(now));
             if (now - t0 > 5000000000ull) {   // 5 s: name the lost pool publish (combine arm)
-                unsigned long long* const aw = basalt::kernels::wait_abort_device_word();
-                if (aw != nullptr && atomicCAS(aw, 0ull, wait_abort_code_of(
+                if (abort != nullptr && atomicCAS(abort, 0ull, wait_abort_code_of(
                         kWaitRingPub, 8u, 0u, ring)) == 0ull) __threadfence_system();
                 break;
             }
@@ -184,12 +186,13 @@ __global__ void dm_mix_combine_kernel(const volatile uint32_t* done_m, uint32_t 
 
 void dec_moe_mix_combine(const volatile uint32_t* done_m, uint32_t ring, const float* part_m, float* out, int count,
                          void* stream) {
-    dm_mix_combine_kernel<<<(count + 255) / 256, 256, 0, (cudaStream_t) stream>>>(done_m, ring, part_m, out, count);
+    dm_mix_combine_kernel<<<(count + 255) / 256, 256, 0, (cudaStream_t) stream>>>(done_m, ring, part_m, out, count,
+                                                                                   basalt::kernels::wait_abort_device_word());
     check("dec_moe_mix_combine");
 }
 
 void dec_moe_mix_wait(const volatile uint32_t* done_m, uint32_t ring, void* stream) {
-    dm_mix_wait_kernel<<<1, 1, 0, (cudaStream_t) stream>>>(done_m, ring);
+    dm_mix_wait_kernel<<<1, 1, 0, (cudaStream_t) stream>>>(done_m, ring, basalt::kernels::wait_abort_device_word());
     check("dec_moe_mix_wait");
 }
 

@@ -94,6 +94,9 @@ struct DmRouteArgs {
     /// for the layer's next window
     unsigned int* pub_ctr = nullptr;
     unsigned int pub_target = 0;
+    /// the step-9 bound's sticky word (wait_abort.hpp, host-resolved at the launch: the accessor is
+    /// __host__-only). The pub_ctr[0/1/2] and gu1 1 s/5 s breaks name themselves there. Null: break only.
+    unsigned long long* abort = nullptr;
     /// the staged share (a card without peers): this layer's [n_expert] host-RAM blob address (device alias) or 0,
     /// and per count of the layer's distinct CPU misses the staged ones (kDmCap + 1 entries, device); null: none
     const unsigned long long* stage_src = nullptr;
