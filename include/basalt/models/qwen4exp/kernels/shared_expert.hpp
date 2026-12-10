@@ -72,7 +72,7 @@ void shared_expert_multi(int n_tok, const float* x, const NativeSharedWeights& n
 /// `nw.q8_1` and applies the per-token gate itself: `out` = down(swiglu(gate, up)), bitwise shared_expert_multi's
 /// before its gate.  With `stream2` (and `join`, an event) the up projection runs there beside the gate projection;
 /// stream2 must already follow everything `nw.q8_1`'s rows wait for.
-void shared_expert_multi_rows(int n_tok, const NativeSharedWeights& nw, float* gate, float* up, float* out,
+void shared_expert_multi_rows(int n_tok, const NativeSharedWeights& nw, uint32_t* strip, float* gate, float* up, float* out,
                               int64_t n_embd, int64_t n_ff, void* stream, void* stream2 = nullptr,
                               void* join = nullptr);
 

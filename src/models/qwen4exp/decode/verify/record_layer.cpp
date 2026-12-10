@@ -446,7 +446,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
         try {
             PdlScope psh(false);   // the side chain's kernels follow each other
             if (sh_read)
-                shared_expert_multi_rows(n, nsw, v_.sh_gate_, v_.sh_up_, v_.shared_, N, g.n_ff, sh_stream, v_.sh_hi2_,
+                shared_expert_multi_rows(n, nsw, (uint32_t*) v_.dm_->m_strip, v_.sh_gate_, v_.sh_up_, v_.shared_, N, g.n_ff, sh_stream, v_.sh_hi2_,
                                          v_.ev_sh2_);
             else
                 shared_expert_multi(n, xm, nsw, sh_pair ? nullptr : (const uint16_t*) wgi->data, v_.sh_gate_,
