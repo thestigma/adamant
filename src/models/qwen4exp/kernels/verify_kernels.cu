@@ -426,7 +426,10 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
     for (;;) {
         if (lead) {
             const int c = (int) min(__ldcg(claim), (uint32_t) total);
-            const bool more = c < must || (stop != nullptr && __ldcg(stop) != stop_value);
+            // the step-9 E7 leg 3: stop = cseen is a MAPPED HOST word since 6.4 -- __ldcg on
+            // sysmem is the untested combination the rest of the engine avoids; plain volatile
+            // matches every other host-word poll (dm_wait_kernel, serve_poll).
+            const bool more = c < must || (stop != nullptr && *(const volatile uint32_t*) stop != stop_value);
             s_i = c < total && more ? (int) atomicAdd(claim, 1u) : total;
         }
         __syncthreads();
@@ -478,7 +481,7 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
     asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(tn));
     const unsigned long long tb = tn;
     uint32_t v;
-    while (!tier_wait(v = __ldcg(stop)) && v != stop_value) {
+    while (!tier_wait(v = *(const volatile uint32_t*) stop) && v != stop_value) {   // the step-9 E7 leg 3 (mapped-host word)
         asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(tn));
         if (tn - tb > 60000000000ull) {   // 60 s (the step-9 probe): outlasts a cold first CPU-tier pool dispatch
             if (aw != nullptr && atomicCAS((unsigned long long*) aw, 0ull,

@@ -213,7 +213,10 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
                 // bypasses L1 (the L2-coherent path every other cross-boundary read here uses: __ldcv/
                 // __ldcg on the rows); the re-reads after the sleep make recovery immediate.
                 uint32_t wv;
-                while ((wv = __ldcg((const unsigned int*) cpu_done)) < ring) __nanosleep(64);
+                // the step-9 E7 leg 2 (Qwen4Max 7): __ldcg is a .global L1-bypass hint for DEVICE
+                // memory -- cpu_done is a MAPPED HOST word (m_flag_ = h_flag_), where every other
+                // engine site uses a plain volatile load. A/B: back to the proven sysmem idiom.
+                while ((wv = *(const volatile uint32_t*) cpu_done) < ring) __nanosleep(64);
                 if (cseen_site2)   // the step-9 E3 discriminator: the poll passed, carrying the observed word
                     *(volatile uint32_t*) (cseen_site2 + 9) = wv | 0x00900000u;
                 __threadfence_system();

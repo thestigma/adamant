@@ -278,7 +278,10 @@ int Verifier::serve_poll(PoolMultiFn pool, void* user, std::string& err) {
         const uint32_t want = (uint32_t) (k + 1);
         if (!fl_.waiting) {
             fl_.waiting = true;
-            fl_.wait_t0 = fl_.last_flush = Clock::now();
+            // the step-9 E1b fix: this branch is re-entered after every `return 0` spin slice --
+            // re-stamping wait_t0 made every ring log 'observed at 0 ms'. Stamp once per flight.
+            if (fl_.spins == 0) fl_.wait_t0 = Clock::now();
+            fl_.last_flush = Clock::now();
             fl_.spins = 0;
             progress_at("verify window: waiting for the GPU to reach layer", l);
         }
