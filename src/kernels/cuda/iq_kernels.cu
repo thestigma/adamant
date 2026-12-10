@@ -3331,8 +3331,8 @@ void launch_gu(dim3 grid, cudaStream_t s, uint32_t* strip, const unsigned long l
         }
     }
     const size_t sx_bytes = (size_t) kGuStageT * (size_t) (L.n_embd / 32) * sizeof(block_q8_1);
-    if constexpr (!kSplit<TG>) native_gu_kernel<TG><<<grid, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);
-    else if (g_old_kernels) native_gu_kernel<TG><<<grid, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);
+    if constexpr (!kSplit<TG>) native_gu_kernel<TG><<<grid, 256, 0, s>>>(strip, grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);
+    else if (g_old_kernels) native_gu_kernel<TG><<<grid, 256, 0, s>>>(strip, grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);
     else if (g_gu_stage && sx_bytes <= 40 * 1024) {
         if constexpr (kStageIqGrid<TG>) {
             if (!g_stage_grid) {
