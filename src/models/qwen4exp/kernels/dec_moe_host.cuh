@@ -130,7 +130,16 @@ __global__ void dm_mix_publish_kernel(const uint4* __restrict__ xq, int n16, con
 }
 
 __global__ void dm_mix_wait_kernel(const volatile uint32_t* done_m, uint32_t ring) {
-    while (*done_m < ring) spin_pause();
+    // the step-9 bound: this mapped-word spin has no abort check -- on the CPU-tier shape (entries: VRAM 0,
+    // peer 0, CPU 80) a lost pool publish wedged the graph where every bounded wait could be host-released
+    unsigned long long t0 = 0;
+    asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t0));
+    while (*done_m < ring) {
+        unsigned long long now;
+        asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(now));
+        if (now - t0 > 5000000000ull) break;   // 5 s
+        spin_pause();
+    }
     __threadfence_system();
 }
 
@@ -145,8 +154,17 @@ void dec_moe_mix_publish(const void* xq, const float* x, int n_tok, int n_embd, 
 }
 
 __global__ void dm_mix_combine_kernel(const volatile uint32_t* done_m, uint32_t ring, const float* part_m, float* out, int count) {
-    if (threadIdx.x == 0)
-        while (*done_m < ring) spin_pause();
+    if (threadIdx.x == 0) {
+        // the step-9 bound (same class as dm_mix_wait_kernel: no abort word on this mapped spin)
+        unsigned long long t0 = 0;
+        asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t0));
+        while (*done_m < ring) {
+            unsigned long long now;
+            asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(now));
+            if (now - t0 > 5000000000ull) break;   // 5 s
+            spin_pause();
+        }
+    }
     __syncthreads();
     __threadfence_system();
     for (int i = blockIdx.x * blockDim.x + threadIdx.x; i < count; i += gridDim.x * blockDim.x) out[i] += __ldcv(part_m + i);
