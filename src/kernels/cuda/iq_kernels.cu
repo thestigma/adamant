@@ -3811,7 +3811,7 @@ void grouped_impl(const NativeExpertLayout& L, const unsigned long long* grp_ptr
         }
     } else if (!v1 && !g_old_kernels && L.gu_type == 40 && cap_entries >= kStreamWide && cap_groups <= kNvMaxGroups &&
                L.n_embd == 2304 && L.n_ff % 16 == 0) {
-        launch_gu_stream<40, 2>(s, strip, grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);
+        launch_gu_stream<40, 2>(s, dm_strip, grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);
     } else if (!v1 && !g_old_kernels && L.gu_type == 46 && cap_groups <= kNvMaxGroups && L.n_embd == 2304 && L.n_ff % 16 == 0) {
         gu_stream<46>(cap_entries, s, strip, grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);   // every row count: its bits
     } else
