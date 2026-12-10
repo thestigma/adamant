@@ -145,7 +145,8 @@ std::string Verifier::dm_note() const {
                 s += ", plan32 " + std::to_string(p32[0]) + "/" + std::to_string(p32[1]) +
                      "/" + std::to_string(p32[2]) + "/" + std::to_string(p32[3]) +
                      " plan33 " + std::to_string(p33[0]) + "/" + std::to_string(p33[1]) +
-                     "/" + std::to_string(p33[2]) + "/" + std::to_string(p33[3]);
+                     "/" + std::to_string(p33[2]) + "/" + std::to_string(p33[3]) +
+                     " vram " + std::to_string(d->vram);
             else
                 s += ", plan-dump-failed";
         }
