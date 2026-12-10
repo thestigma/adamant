@@ -254,6 +254,11 @@ __device__ __forceinline__ void st_tagged(unsigned long long* p, float v, unsign
 // Reads again, all together, every value of w whose tag is not `tag` (addr(i): its address), until none is missing.
 template <int M, class F>
 __device__ __forceinline__ void tagged_settle(unsigned long long (&w)[M], unsigned tag, const F& addr) {
+    // the step-9 bound: a lost tagged publish must not spin the kernel forever (the serve's 'GPU did not finish
+    // within 5 s' class) -- 5 s of retries, then proceed with the last-read values (diagnosable wrongness
+    // beats an unkillable wedge)
+    unsigned long long t0 = 0;
+    asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t0));
     bool bad;
     do {
         bad = false;
@@ -263,6 +268,11 @@ __device__ __forceinline__ void tagged_settle(unsigned long long (&w)[M], unsign
                 w[i] = ld_tagged_raw(addr(i));
                 bad = true;
             }
+        if (bad) {
+            unsigned long long now;
+            asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(now));
+            if (now - t0 > 5000000000ull) break;   // 5 s
+        }
     } while (bad);
 }
 // every thread's writes so far, then one release increment
