@@ -385,7 +385,12 @@ bool hc8_gr_read_multi(const FusedGrArgs* a, int n_tok, int64_t n_embd, int64_t 
     // touch (static), the monotonic epoch spin never needs them reset
     static float* s_part = nullptr;
     static unsigned int* s_done = nullptr;
-    static unsigned s_rows = 0;
+    // s_rows starts at the smallest legal `rows` ((MAX_HC+MAX_HC+DOWN_ROWS-1)/DOWN_ROWS = 3): the load-time
+    // gr_read on the non-capturing default stream then ALWAYS forms the static scratch, so a later
+    // capture_prefill_dev's gr_read finds s_part != nullptr and takes the static path too -- the reference's
+    // 'allocated before any capture' contract. (The capture-time cudaMallocAsync branch stays as the
+    // last-resort guard; it never fires on the serve path now.)
+    static unsigned s_rows = (unsigned) ((MAX_HC + MAX_HC + DOWN_ROWS - 1) / DOWN_ROWS);
     const unsigned zmax = (unsigned) (MT / TILE);
     const unsigned want_rows = (zmax + 1) * rows;
     if (s_part == nullptr || s_rows < want_rows) {
