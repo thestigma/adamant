@@ -1,7 +1,7 @@
 // src/models/qwen4exp/kernels/pk_moe.cuh - see include/basalt/models/qwen4exp/kernels/pk_moe.hpp.  Included at the end of iq_kernels.cu, after
 // dec_moe.cuh: it runs that file's gate/up items (gu2::pair), SwiGLU (dm_swiglu_q8) and down items (dm_down_item).
 #include "basalt/models/qwen4exp/kernels/pk_moe.hpp"
-#include "basalt/kernels/wait_abort.hpp
+#include "basalt/kernels/wait_abort.hpp"
 #include "basalt/log.hpp"
 
 namespace basalt::kernels {

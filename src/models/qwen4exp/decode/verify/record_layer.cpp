@@ -250,9 +250,9 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
     }
     // the step-9 audit's E0 one-line shape report (the consult's H8: which layer family starts where):
     // NE/K/glue/tags/vram plus the first QSA and first lazy layer of this stage. Once per capture set.
-    if (l == lb_ && dm) {
+    if (l == (int) v_.lb_ && dm) {
         int qsa0 = -1, lazy0 = -1;
-        for (int q = (int) lb_; q < (int) le_; ++q) {
+        for (int q = (int) v_.lb_; q < (int) v_.le_; ++q) {
             if (qsa0 < 0 && is_qsa_layer(g, q)) qsa0 = q;
             if (lazy0 < 0 && lazy_layer(q)) lazy0 = q;
         }
