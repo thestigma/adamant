@@ -1065,7 +1065,7 @@ void gdn_commit_lazy(const GdnCommitLayers& a, CommitCtl* ctl, int must_layers, 
     GdnLazyPf pf_copy = pf != nullptr ? *pf : GdnLazyPf{};
     if (pf_copy.abort == nullptr) pf_copy.abort = basalt::kernels::wait_abort_device_word();   // __host__ resolve
     gdn_commit_lazy_kernel<<<(unsigned) (blocks > 0 ? blocks : 1), dim3(32, RG), 0, (cudaStream_t) stream>>>(
-        a, conv_blocks, ctl, must_layers, stop, stop_value, pf_copy, (uint32_t*) s_strip;
+        a, conv_blocks, ctl, must_layers, stop, stop_value, pf_copy, strip;
     check("gdn_commit_lazy");
 }
 
