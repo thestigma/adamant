@@ -469,7 +469,7 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
     // (no off-CUDA0 entries at all -- the layer-33 wedge: kind 32 was this bare mark rejected by the old
     // predicate, so the commit fell through to the re-check below, skipped the prefetch this kernel's
     // range loop then touches in L2, and the loop spun). Bare == stop_value means "seen" everywhere.
-    auto tier_wait = [&](uint32_t w) { return w == (stop_value | 0x80000000u) || w == (stop_value | 0x40000000u) || w == stop_value; };
+    auto tier_wait = [&](uint32_t w) { return w == (stop_value | 0x80000000u) || w == (stop_value | 0x40000000u) || w == stop_value || w == 0xffffffffu; };
     // the step-9 bound (the consult's H7): `stop` is the device-only `cseen` word -- neither the abort word nor
     // the host release reaches the old spin, and it sits on the main stream's critical path via lz_join_.
     // 5 s of retries, then name the site in the sticky word (kind = the last observed stop value).

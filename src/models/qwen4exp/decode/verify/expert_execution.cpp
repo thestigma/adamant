@@ -25,7 +25,9 @@ bool Verifier::dm_begin(std::string& err, DecodeGaps* gm) {
     *(volatile uint32_t*) (dm_->h_w + 48) = 0;
     *(volatile uint32_t*) (dm_->h_w + 52) = 0;
     *(volatile uint32_t*) (dm_->h_w + 60) = 0;
-    for (int i = 0; i < 8; ++i)   // the step-9 progress strip: unambiguous per-window words (Qwen4Max 6.6)
+    *(volatile uint32_t*) dm_->h_cseen = 0;   // the step-9 6.4: cseen resets per window (it never did --
+                                               // an orphan commit's stop compare saw the PREVIOUS window's marks)
+    for (int i = 0; i < 10; ++i)   // the step-9 progress strip: unambiguous per-window words (Qwen4Max 6.6)
         *(volatile uint32_t*) (dm_->h_strip + i) = 0;
     if (dm_->tag && dm_->tag_dirty) {   // a released window left rows written: back to unwritten
         for (size_t i = 0; i < dm_->rows_words; ++i)

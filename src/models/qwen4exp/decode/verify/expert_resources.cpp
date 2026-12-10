@@ -122,7 +122,10 @@ bool Verifier::dm_init(std::string& err) {
               cudaMalloc(&d->xq_pub, d->xq_stride) == cudaSuccess &&
               cudaMalloc((void**) &d->pub, (size_t) d->rings * 16) == cudaSuccess &&
               cudaMemset(d->pub, 0, (size_t) d->rings * 16) == cudaSuccess &&
-              cudaMalloc((void**) &d->cseen, 4) == cudaSuccess && cudaMemset(d->cseen, 0, 4) == cudaSuccess &&
+              mapped(4, (void**) &d->h_cseen, (void**) &d->cseen) &&   // the step-9 Qwen4Max 6.4: the
+              // combine's cseen mark was a device-only cudaMalloc word -- release_gpu_waits could not
+              // reach it and the host could not dump it without a D2H. Mapped now: releasable,
+              // visible in dm_note, and 0xffffffff accepted by tier_wait.
               cudaMalloc((void**) &d->landed, (size_t) (d->rings + 1) * 4) == cudaSuccess &&
               cudaMemset(d->landed, 0, (size_t) (d->rings + 1) * 4) == cudaSuccess;
     if (ok && cudaHostAlloc((void**) &d->landed_pin, DecMoe::kPinSlots * 4, cudaHostAllocPortable) != cudaSuccess) {

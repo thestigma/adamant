@@ -70,6 +70,8 @@ bool Verifier::release_gpu_waits(int timeout_ms) {
         *(volatile uint32_t*) (dm_->h_w + 48) = UINT32_MAX;   // the mixer's doorbell and done word
         *(volatile uint32_t*) (dm_->h_w + 52) = UINT32_MAX;
         *(volatile uint32_t*) (dm_->h_w + 60) = UINT32_MAX;   // the release word the combine polls with further peers
+        if (dm_->h_cseen != nullptr)                           // the step-9 6.4: the lazy commit's tier_wait
+            *(volatile uint32_t*) dm_->h_cseen = UINT32_MAX;   // gate -- now reachable from the host
         for (DecMoe::XPeer& x : dm_->xp) {
             *(volatile uint32_t*) (x.h_w + 0) = UINT32_MAX;
             *(volatile uint32_t*) (x.h_w + 16) = UINT32_MAX;
@@ -143,7 +145,7 @@ std::string Verifier::dm_note() const {
             volatile uint32_t* slot = d->h_strip + 16;
             bool ok = d->plan != nullptr;
             ok = ok && cudaMemcpyAsync((void*) slot, d->plan, 16, cudaMemcpyDeviceToHost, ds) == cudaSuccess;
-            ok = ok && cudaMemcpyAsync((void*) (slot + 4), d->cseen, 4, cudaMemcpyDeviceToHost, ds) == cudaSuccess;
+            // (6.4: cseen is mapped -- no D2H leg; slot[4] stays ring-33's grouped-down group count)
             ok = ok && cudaStreamSynchronize(ds) == cudaSuccess;
             cudaStreamDestroy(ds);
             if (ok)
