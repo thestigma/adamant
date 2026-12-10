@@ -391,10 +391,16 @@ bool hc8_gr_read_multi(const FusedGrArgs* a, int n_tok, int64_t n_embd, int64_t 
     if (s_part == nullptr || s_rows < want_rows) {
         if (s_part) { cudaFree(s_part); cudaFree(s_done); }
         const size_t bytes = (size_t) (zmax + 1) * rows * (MAX_HC + 1) * TILE * sizeof(float);
-        if (cudaMalloc(&s_part, bytes) != cudaSuccess ||
-            cudaMalloc(&s_done, (size_t) (zmax + 1) * rows * sizeof(unsigned int)) != cudaSuccess ||
-            cudaMemset(s_done, 0, (size_t) (zmax + 1) * rows * sizeof(unsigned int)) != cudaSuccess) {
-            basalt::log::error("basalt", "hc8_gr_read: the partial scratch allocation failed");
+        const cudaError_t e1 = cudaMalloc(&s_part, bytes);
+        const cudaError_t e2 = e1 == cudaSuccess ? cudaMalloc(&s_done, (size_t) (zmax + 1) * rows * sizeof(unsigned int)) : e1;
+        const cudaError_t e3 = e2 == cudaSuccess ? cudaMemset(s_done, 0, (size_t) (zmax + 1) * rows * sizeof(unsigned int)) : e2;
+        if (e1 != cudaSuccess || e2 != cudaSuccess || e3 != cudaSuccess) {
+            size_t free_b = 0, total_b = 0;
+            (void) cudaMemGetInfo(&free_b, &total_b);
+            basalt::log::error("basalt", "hc8_gr_read: the partial scratch allocation failed (part %s, done %s, memset %s; "
+                                         "%zu bytes requested, %zu MiB free of %zu MiB)",
+                         cudaGetErrorString(e1), cudaGetErrorString(e2), cudaGetErrorString(e3),
+                         bytes, free_b >> 20, total_b >> 20);
             std::exit(1);
         }
         s_rows = want_rows;
