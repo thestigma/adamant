@@ -248,6 +248,17 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
         if (!glue_on && f.gu_act != basalt::kernels::cpu::kNativeActF32)   // float-row layers have no glue by design
             note_fallback("glue off for the layer's experts", f.gu_type, f.d_type);
     }
+    // the step-9 audit's E0 one-line shape report (the consult's H8: which layer family starts where):
+    // NE/K/glue/tags/vram plus the first QSA and first lazy layer of this stage. Once per capture set.
+    if (l == lb_ && dm) {
+        int qsa0 = -1, lazy0 = -1;
+        for (int q = (int) lb_; q < (int) le_; ++q) {
+            if (qsa0 < 0 && is_qsa_layer(g, q)) qsa0 = q;
+            if (lazy0 < 0 && lazy_layer(q)) lazy0 = q;
+        }
+        basalt::log::info("basalt verify", "shape: NE %d K %d glue %s tags %s vram %d | first QSA layer %d, first lazy layer %d",
+                          NE, (int) K, glue_on ? "on" : "off", v_.dm_->tags ? "on" : "off", v_.dm_->vram, qsa0, lazy0);
+    }
     // the read's router items also dot the shared expert's gate input and write its q8_1 rows: its side branch is
     // its three projections (gate and up side by side), and post's combine applies the gate
     const WeightRef* w_gi = v.get("ffn_gate_inp_shexp.weight");

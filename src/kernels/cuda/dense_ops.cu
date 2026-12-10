@@ -1064,16 +1064,35 @@ void gdn_gating_proj(const float* x, const uint16_t* w_ab, const float* dt, cons
     // entries start from the previous launch's GP_S and climb again -- the wait is `>= GP_S` on THIS launch's count,
     // so the counters must be zeroed per launch; a small device memset covers gridDim.x entries)
     const int64_t tiles = grid.x;
-    float* scratch = nullptr;
-    unsigned* epoch = nullptr;
-    if (cudaMalloc(&scratch, (size_t) tiles * GP_TT * (2 * HV + 8) * sizeof(float)) != cudaSuccess ||
-        cudaMemset(scratch, 0, (size_t) tiles * GP_TT * (2 * HV + 8) * sizeof(float)) != cudaSuccess ||
-        cudaMalloc(&epoch, (size_t) tiles * sizeof(unsigned)) != cudaSuccess ||
+    // the step-9 audit (the consult's S2): the d346ee62 rewrite allocated scratch/epoch with cudaMalloc on
+    // EVERY call and only freed them on the error path -- a per-call VRAM leak on the prompt path, and the
+    // synchronous cudaMemset is a device-wide serialization point. The hc8_gr contract instead: a static
+    // scratch grown to the largest geometry seen, freed never (the process owns it).
+    static float* s_scratch[16] = {};
+    static unsigned* s_epoch[16] = {};
+    static int64_t s_tiles[16] = {};
+    int dev = 0;
+    (void) cudaGetDevice(&dev);
+    if (dev < 0 || dev >= 16) dev = 0;   // the hc8_alloc pattern: the scratch belongs to the call's device
+    float* scratch = s_scratch[dev];
+    unsigned* epoch = s_epoch[dev];
+    if (scratch == nullptr || s_tiles[dev] < tiles) {
+        if (scratch) { cudaFree(scratch); cudaFree(epoch); }
+        scratch = nullptr; epoch = nullptr; s_tiles[dev] = 0;
+        if (cudaMalloc((void**) &scratch, (size_t) tiles * GP_TT * (2 * HV + 8) * sizeof(float)) != cudaSuccess ||
+            cudaMalloc((void**) &epoch, (size_t) tiles * sizeof(unsigned)) != cudaSuccess) {
+            basalt::log::error("basalt", "gdn_gating_proj: scratch allocation failed");
+            if (scratch) cudaFree(scratch);
+            if (epoch) cudaFree(epoch);
+            scratch = nullptr;
+            std::exit(1);   // the original's contract: a failed load is fatal, like the HV/K guard above
+        }
+        s_scratch[dev] = scratch; s_epoch[dev] = epoch; s_tiles[dev] = tiles;
+    }
+    if (cudaMemsetAsync(scratch, 0, (size_t) tiles * GP_TT * (2 * HV + 8) * sizeof(float), (cudaStream_t) stream) != cudaSuccess ||
         cudaMemsetAsync(epoch, 0, (size_t) tiles * sizeof(unsigned), (cudaStream_t) stream) != cudaSuccess) {
-        basalt::log::error("basalt", "gdn_gating_proj: scratch allocation failed");
-        if (scratch) cudaFree(scratch);
-        if (epoch) cudaFree(epoch);
-        std::exit(1);   // the original's contract: a failed load is fatal, like the HV/K guard above
+        basalt::log::error("basalt", "gdn_gating_proj: scratch memset failed");
+        std::exit(1);
     }
     if (HV == 32) gdn_gating_proj_kernel<float, 32><<<grid, 128, 0, (cudaStream_t) stream>>>(x, w_ab, dt, ssm_a, gate, beta, T, K, scratch, epoch);
     else gdn_gating_proj_kernel<float, 48><<<grid, 128, 0, (cudaStream_t) stream>>>(x, w_ab, dt, ssm_a, gate, beta, T, K, scratch, epoch);
@@ -1089,15 +1108,32 @@ void gdn_gating_proj(const uint16_t* x, const uint16_t* w_ab, const float* dt, c
     const dim3 grid((unsigned) ((T + GP_TT - 1) / GP_TT), 1, GP_S);
     const auto* xb = reinterpret_cast<const __nv_bfloat16*>(x);
     const int64_t tiles = grid.x;
-    float* scratch = nullptr;
-    unsigned* epoch = nullptr;
-    if (cudaMalloc(&scratch, (size_t) tiles * GP_TT * (2 * HV + 8) * sizeof(float)) != cudaSuccess ||
-        cudaMemset(scratch, 0, (size_t) tiles * GP_TT * (2 * HV + 8) * sizeof(float)) != cudaSuccess ||
-        cudaMalloc(&epoch, (size_t) tiles * sizeof(unsigned)) != cudaSuccess ||
+    // the static scratch (the float overload's S2 fix): the two overloads share the layout (2*HV+8 floats per
+    // row); HV is 32 or 48 either way, so the same growth rule covers both callers.
+    static float* s_scratch[16] = {};
+    static unsigned* s_epoch[16] = {};
+    static int64_t s_tiles[16] = {};
+    int dev = 0;
+    (void) cudaGetDevice(&dev);
+    if (dev < 0 || dev >= 16) dev = 0;   // the hc8_alloc pattern (the float overload's S2 fix, per device)
+    float* scratch = s_scratch[dev];
+    unsigned* epoch = s_epoch[dev];
+    if (scratch == nullptr || s_tiles[dev] < tiles) {
+        if (scratch) { cudaFree(scratch); cudaFree(epoch); }
+        scratch = nullptr; epoch = nullptr; s_tiles[dev] = 0;
+        if (cudaMalloc((void**) &scratch, (size_t) tiles * GP_TT * (2 * HV + 8) * sizeof(float)) != cudaSuccess ||
+            cudaMalloc((void**) &epoch, (size_t) tiles * sizeof(unsigned)) != cudaSuccess) {
+            basalt::log::error("basalt", "gdn_gating_proj: scratch allocation failed");
+            if (scratch) cudaFree(scratch);
+            if (epoch) cudaFree(epoch);
+            scratch = nullptr;
+            std::exit(1);
+        }
+        s_scratch[dev] = scratch; s_epoch[dev] = epoch; s_tiles[dev] = tiles;
+    }
+    if (cudaMemsetAsync(scratch, 0, (size_t) tiles * GP_TT * (2 * HV + 8) * sizeof(float), (cudaStream_t) stream) != cudaSuccess ||
         cudaMemsetAsync(epoch, 0, (size_t) tiles * sizeof(unsigned), (cudaStream_t) stream) != cudaSuccess) {
-        basalt::log::error("basalt", "gdn_gating_proj: scratch allocation failed");
-        if (scratch) cudaFree(scratch);
-        if (epoch) cudaFree(epoch);
+        basalt::log::error("basalt", "gdn_gating_proj: scratch memset failed");
         std::exit(1);
     }
     if (HV == 32) gdn_gating_proj_kernel<__nv_bfloat16, 32><<<grid, 128, 0, (cudaStream_t) stream>>>(xb, w_ab, dt, ssm_a, gate, beta, T, K, scratch, epoch);

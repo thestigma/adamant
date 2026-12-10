@@ -1,6 +1,8 @@
 // src/models/qwen4exp/kernels/dec_moe_host.cuh - the decode MoE tail's launchers, on dec_moe.cuh and dec_moe_kernels.cuh (one TU: dec_moe.cu).
 #pragma once
 
+#include "basalt/kernels/wait_abort.hpp"
+
 namespace basalt::kernels {
 
 int dec_moe_route_blocks(int n_tok, int n_embd) { return 1 + (n_tok * n_embd + kDmThreads - 1) / kDmThreads; }
@@ -137,7 +139,12 @@ __global__ void dm_mix_wait_kernel(const volatile uint32_t* done_m, uint32_t rin
     while (*done_m < ring) {
         unsigned long long now;
         asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(now));
-        if (now - t0 > 5000000000ull) break;   // 5 s
+        if (now - t0 > 5000000000ull) {   // 5 s: name the lost pool publish (no DmWatch on this kernel)
+            unsigned long long* const aw = basalt::kernels::wait_abort_device_word();
+            if (aw != nullptr && atomicCAS(aw, 0ull, wait_abort_code_of(
+                    kWaitRingPub, 7u, 0u, ring)) == 0ull) __threadfence_system();
+            break;
+        }
         spin_pause();
     }
     __threadfence_system();
@@ -161,7 +168,12 @@ __global__ void dm_mix_combine_kernel(const volatile uint32_t* done_m, uint32_t 
         while (*done_m < ring) {
             unsigned long long now;
             asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(now));
-            if (now - t0 > 5000000000ull) break;   // 5 s
+            if (now - t0 > 5000000000ull) {   // 5 s: name the lost pool publish (combine arm)
+                unsigned long long* const aw = basalt::kernels::wait_abort_device_word();
+                if (aw != nullptr && atomicCAS(aw, 0ull, wait_abort_code_of(
+                        kWaitRingPub, 8u, 0u, ring)) == 0ull) __threadfence_system();
+                break;
+            }
             spin_pause();
         }
     }

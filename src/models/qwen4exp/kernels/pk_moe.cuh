@@ -1,6 +1,7 @@
 // src/models/qwen4exp/kernels/pk_moe.cuh - see include/basalt/models/qwen4exp/kernels/pk_moe.hpp.  Included at the end of iq_kernels.cu, after
 // dec_moe.cuh: it runs that file's gate/up items (gu2::pair), SwiGLU (dm_swiglu_q8) and down items (dm_down_item).
 #include "basalt/models/qwen4exp/kernels/pk_moe.hpp"
+#include "basalt/kernels/wait_abort.hpp
 #include "basalt/log.hpp"
 
 namespace basalt::kernels {
@@ -163,7 +164,12 @@ __global__ void __launch_bounds__(256, 2) pk_moe_kernel(PkMoeArgs a, NativeExper
                 // the step-9 bound: device-only word, no abort path -- 5 s max like the other ring waits
                 const unsigned long long t0 = pk_now();
                 while (ld_acquire_gpu(done + g) < (unsigned) nx) {
-                    if (pk_now() - t0 > 5000000000ull) break;   // 5 s
+                    if (pk_now() - t0 > 5000000000ull) {   // 5 s: name the lost group arrival
+                        unsigned long long* const aw = basalt::kernels::wait_abort_device_word();
+                        if (aw != nullptr && atomicCAS(aw, 0ull, wait_abort_code_of(
+                                kWaitRingPub, 9u, 0u, (unsigned) g)) == 0ull) __threadfence_system();
+                        break;
+                    }
                     __nanosleep(20);
                 }
             }
@@ -206,7 +212,12 @@ __global__ void __launch_bounds__(256, 2) pk_moe_kernel(PkMoeArgs a, NativeExper
                     // the step-9 bound (same class as the done[g] wait above)
                     const unsigned long long t0 = pk_now();
                     while (ld_acquire_gpu(a.sync + kPkSyncShared) == 0u) {
-                        if (pk_now() - t0 > 5000000000ull) break;   // 5 s
+                        if (pk_now() - t0 > 5000000000ull) {   // 5 s: name the lost shared-expert flag
+                            unsigned long long* const aw = basalt::kernels::wait_abort_device_word();
+                            if (aw != nullptr && atomicCAS(aw, 0ull, wait_abort_code_of(
+                                    kWaitRingPub, 10u, 0u, (unsigned) sp)) == 0ull) __threadfence_system();
+                            break;
+                        }
                         __nanosleep(32);
                     }
                 }

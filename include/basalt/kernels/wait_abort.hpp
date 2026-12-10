@@ -12,6 +12,10 @@ namespace basalt::kernels {
 
 /// who timed out (the code's bits 56..62)
 constexpr unsigned kWaitMidChain = 1, kWaitCommitFinisher = 2, kWaitHostRelease = 3;
+// the step-9 audit's sites (each break now names itself instead of silently accepting stale state):
+// 4 = hc8_gr's row-arrival wait, 5 = gdn_commit_lazy's tier_wait, 6 = the ring publisher's pub_ctr waits,
+// 7 = hc_fused's intra-kernel waits (cta_wait / tagged_settle)
+constexpr unsigned kWaitHc8Gr = 4, kWaitLazyTier = 5, kWaitRingPub = 6, kWaitHcFused = 7;
 /// a bounded wait reads the word only once it has waited this long
 constexpr unsigned long long kWaitPollNs = 1000000ull;
 

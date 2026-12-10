@@ -296,7 +296,12 @@ __device__ __forceinline__ void cta_wait(const unsigned* ctr, unsigned target, i
         // capture order never ran it): a lost or stale signal must not pin the GPU forever
         const unsigned long long t0 = hc_now_ns();
         while (ld_acquire(ctr) < target) {
-            if (hc_now_ns() - t0 > 5000000000ull) break;   // 5 s
+            if (hc_now_ns() - t0 > 5000000000ull) {   // 5 s: name the lost CTA signal
+                unsigned long long* const aw = basalt::kernels::wait_abort_device_word();
+                if (aw != nullptr && atomicCAS(aw, 0ull, wait_abort_code_of(
+                        kWaitHcFused, 0u, 0u, (unsigned) blockIdx.x)) == 0ull) __threadfence_system();
+                break;
+            }
             __nanosleep(32);
         }
         if (fence) __threadfence();

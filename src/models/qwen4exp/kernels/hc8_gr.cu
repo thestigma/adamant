@@ -8,6 +8,7 @@
 //
 // Every token's values come from the same operations in the same order whatever the token count.
 #include "basalt/models/qwen4exp/kernels/fused_gr.hpp"
+#include "basalt/kernels/wait_abort.hpp
 #include "basalt/models/qwen4exp/kernels/hc_fused.hpp"
 
 #include <cooperative_groups.h>
@@ -195,7 +196,12 @@ __device__ void hc8_down(const Hc8Gr& p, int c, int grp) {
                 unsigned long long t;
                 asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
                 if (t0 == 0) t0 = t;
-                else if (t - t0 > 1000000000ull) break;   // 1 s: well past a healthy arrival, inside the 20 s watchdog
+                else if (t - t0 > 1000000000ull) {   // 1 s: name the lost row arrival (invisible to release_gpu_waits)
+                    unsigned long long* const aw = basalt::kernels::wait_abort_device_word();
+                    if (aw != nullptr && atomicCAS(aw, 0ull, wait_abort_code_of(
+                            kWaitHc8Gr, 0u, 0u, row)) == 0ull) __threadfence_system();
+                    break;
+                }
             }
             __nanosleep(64);
         }

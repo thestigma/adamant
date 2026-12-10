@@ -460,8 +460,24 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
     if (s_i == 0 || !lead) return;
     // the combine marks its wait: the ring with bit 31 (the CPU pool) or bit 30 (only the peers' rows)
     auto tier_wait = [&](uint32_t w) { return w == (stop_value | 0x80000000u) || w == (stop_value | 0x40000000u); };
+    // the step-9 bound (the consult's H7): `stop` is the device-only `cseen` word -- neither the abort word nor
+    // the host release reaches the old spin, and it sits on the main stream's critical path via lz_join_.
+    // 5 s of retries, then name the site in the sticky word (kind = the last observed stop value).
+    unsigned long long* const aw = basalt::kernels::wait_abort_device_word();
+    unsigned long long tn = 0;
+    asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(tn));
+    const unsigned long long tb = tn;
     uint32_t v;
-    while (!tier_wait(v = ld_acquire(stop)) && v != stop_value) __nanosleep(256);
+    while (!tier_wait(v = ld_acquire(stop)) && v != stop_value) {
+        asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(tn));
+        if (tn - tb > 5000000000ull) {   // 5 s: the combine's mark never landed
+            if (aw != nullptr && atomicCAS((unsigned long long*) aw, 0ull,
+                    wait_abort_code_of(kWaitLazyTier, (unsigned) v, 0u, (unsigned) a.ring)) == 0ull)
+                __threadfence_system();
+            break;
+        }
+        __nanosleep(256);
+    }
     if (!tier_wait(v)) return;
     // step k of every block covers [k * blocks + b, +1) * step of the ranges laid end to end; after its requests a block
     // reads the step's last word (it lands once that part is in L2), then looks at the stop word again

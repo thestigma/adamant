@@ -98,13 +98,32 @@ std::string Verifier::dm_note() const {
     if (d == nullptr) return "";
     auto rd = [](const uint32_t* p) { return *(const volatile uint32_t*) p; };
     const uint32_t seq = rd(h_seq_);
-    std::string s = "; device plan: ring " + std::to_string(seq) + " published";
+    // the step-9 audit (the consult's S3): "ring N published" is the doorbell COUNT -- the entries below are
+    // ring N-1's, i.e. the LAST published layer's, never the stuck layer's. Label it explicitly, add the next
+    // ring's header (did its publisher start?), the per-ring tier histogram (the H6 all-CPU question) and the
+    // sticky abort word, all from mapped host memory (no device read: a synchronous copy behind a wedged
+    // kernel would hang the dump itself).
+    std::string s = "; device plan: " + std::to_string(seq) + " rings published";
     if (seq >= 1 && (int64_t) seq <= d->rings) {
         const basalt::kernels::DmRing& r = d->h_ring[seq - 1];
-        s += " (entries: VRAM " + std::to_string(r.n_vram) + ", peer " + std::to_string(r.n_peer) + ", CPU " +
-             std::to_string(r.n_cpu) + ")";
+        s += ", last (layer " + std::to_string(r.layer) + ": entries VRAM " + std::to_string(r.n_vram) +
+             ", peer " + std::to_string(r.n_peer) + ", CPU " + std::to_string(r.n_cpu) + ")";
+        if ((int64_t) seq < d->rings) {   // the stuck ring's header: n_tok 0 means its publisher never ran
+            const basalt::kernels::DmRing& n = d->h_ring[seq];
+            s += ", next (layer " + std::to_string(n.layer) + ": n_tok " + std::to_string(n.n_tok) + ")";
+        }
+        uint64_t vram = 0, cpu = 0;
+        for (uint32_t i = 0; i < seq && (int64_t) i < d->rings; ++i) {
+            vram += d->h_ring[i].n_vram;
+            cpu += d->h_ring[i].n_cpu;
+        }
+        s += ", histogram: VRAM " + std::to_string(vram) + ", CPU " + std::to_string(cpu);
     }
     s += ", host flag " + std::to_string(rd(h_flag_));
+    if (d->h_w != nullptr)
+        s += ", mix " + std::to_string(rd(d->h_w + 48)) + "/" + std::to_string(rd(d->h_w + 52));
+    const unsigned long long ac = basalt::kernels::wait_abort_code();
+    if (ac != 0ull) s += ", abort " + basalt::kernels::wait_abort_text(ac);
     if (d->pdev >= 0) {
         const uint32_t w = rd(d->h_w + 0), done = rd(d->h_w + 16);
         std::string st = "not launched";

@@ -385,7 +385,12 @@ __device__ void dm_glue_ring_pub(const DmRouteArgs& a, const void* xq, int tid, 
             if ((i & 127u) == 0u) {
                 const unsigned long long t = dm_now();
                 if (t0 == 0) t0 = t;
-                else if (t - t0 > 5000000000ull) break;   // the up arrival is lost: publish with what landed
+                else if (t - t0 > 5000000000ull) {   // the up arrival is lost: name it, publish with what landed
+                    unsigned long long* const aw = basalt::kernels::wait_abort_device_word();
+                    if (aw != nullptr && atomicCAS(aw, 0ull, wait_abort_code_of(
+                            kWaitRingPub, 2u, 0u, a.ring)) == 0ull) __threadfence_system();
+                    break;
+                }
             }
             __nanosleep(32);
         }
@@ -393,13 +398,41 @@ __device__ void dm_glue_ring_pub(const DmRouteArgs& a, const void* xq, int tid, 
     __syncthreads();
     const int n4 = a.n_tok * (a.n_embd / 4);   // the FFN input rows the CPU pool reads, 16 bytes at a time
     for (int i = tid; i < n4; i += blockDim.x) ((float4*) a.x_m)[i] = __ldcg((const float4*) a.x + i);
-    if (tid == 0)
-        while (dm_ld_acquire(a.pub_ctr) < a.pub_target) __nanosleep(32);
+    if (tid == 0) {
+        // the step-9 bound (the consult's §7.4: latent on every build where the glue path runs, sm_89 included)
+        unsigned long long t0 = 0;
+        for (unsigned i = 0; dm_ld_acquire(a.pub_ctr) < a.pub_target; ++i) {
+            if ((i & 127u) == 0u) {
+                const unsigned long long t = dm_now();
+                if (t0 == 0) t0 = t;
+                else if (t - t0 > 5000000000ull) {
+                    unsigned long long* const aw = basalt::kernels::wait_abort_device_word();
+                    if (aw != nullptr && atomicCAS(aw, 0ull, wait_abort_code_of(
+                            kWaitRingPub, 0u, 0u, a.ring)) == 0ull) __threadfence_system();
+                    break;
+                }
+            }
+            __nanosleep(32);
+        }
+    }
     __syncthreads();
     const int n16 = a.n_tok * (a.n_embd / 32) * 36 / 16;   // the q8_1 rows, 16 bytes at a time
     for (int i = tid; i < n16; i += blockDim.x) ((uint4*) a.xq_m)[i] = __ldcg((const uint4*) xq + i);
     if (tid == 0) {
-        while (dm_ld_acquire(a.pub_ctr + 1) == 0u) __nanosleep(32);
+        unsigned long long t0 = 0;
+        for (unsigned i = 0; dm_ld_acquire(a.pub_ctr + 1) == 0u; ++i) {
+            if ((i & 127u) == 0u) {
+                const unsigned long long t = dm_now();
+                if (t0 == 0) t0 = t;
+                else if (t - t0 > 5000000000ull) {
+                    unsigned long long* const aw = basalt::kernels::wait_abort_device_word();
+                    if (aw != nullptr && atomicCAS(aw, 0ull, wait_abort_code_of(
+                            kWaitRingPub, 1u, 0u, a.ring)) == 0ull) __threadfence_system();
+                    break;
+                }
+            }
+            __nanosleep(32);
+        }
         if (reset) {
             a.pub_ctr[0] = 0u;
             a.pub_ctr[1] = 0u;
@@ -703,7 +736,12 @@ __global__ void __launch_bounds__(256, 4) dm_glue_gu1_kernel(DmGlueArgs a, Nativ
                 if ((i & 255u) == 0u) {
                     const unsigned long long t = dm_now();
                     if (t0 == 0) t0 = t;
-                    else if (t - t0 > 1000000000ull) break;   // the counts are lost: plan on stale rows, the host fails the window
+                    else if (t - t0 > 1000000000ull) {   // the counts are lost: name it, plan on stale rows
+                        unsigned long long* const aw = basalt::kernels::wait_abort_device_word();
+                        if (aw != nullptr && atomicCAS(aw, 0ull, wait_abort_code_of(
+                                kWaitRingPub, 3u, 0u, a.ring.ring)) == 0ull) __threadfence_system();
+                        break;
+                    }
                 }
                 __nanosleep(32);
             }
@@ -712,7 +750,12 @@ __global__ void __launch_bounds__(256, 4) dm_glue_gu1_kernel(DmGlueArgs a, Nativ
                 if ((i & 255u) == 0u) {
                     const unsigned long long t = dm_now();
                     if (t0 == 0) t0 = t;
-                    else if (t - t0 > 1000000000ull) break;
+                    else if (t - t0 > 1000000000ull) {   // the ids are lost: name it, route on what landed
+                        unsigned long long* const aw = basalt::kernels::wait_abort_device_word();
+                        if (aw != nullptr && atomicCAS(aw, 0ull, wait_abort_code_of(
+                                kWaitRingPub, 4u, 0u, a.ring.ring)) == 0ull) __threadfence_system();
+                        break;
+                    }
                 }
                 __nanosleep(32);
             }
@@ -1074,7 +1117,12 @@ __device__ void dm_experts(DmShared& sm, const block_q8_1* __restrict__ xq, cons
                         if ((i & 255u) == 0u) {
                             const unsigned long long t = dm_now();
                             if (t0 == 0) t0 = t;
-                            else if (t - t0 > 1000000000ull) break;   // 1 s: inside the 20 s watchdog
+                            else if (t - t0 > 1000000000ull) {   // 1 s: name the lost arrival, stage what landed
+                                unsigned long long* const aw = basalt::kernels::wait_abort_device_word();
+                                if (aw != nullptr && atomicCAS(aw, 0ull, wait_abort_code_of(
+                                        kWaitRingPub, 5u, 0u, (unsigned) g)) == 0ull) __threadfence_system();
+                                break;
+                            }
                         }
                         __nanosleep(20);
                     }
@@ -1512,7 +1560,12 @@ __device__ int dm_experts_staged(DmStageShared& sm, int ng, const block_q8_1* __
                         if ((i & 255u) == 0u) {
                             const unsigned long long t = dm_now();
                             if (t0 == 0) t0 = t;
-                            else if (t - t0 > 1000000000ull) break;   // 1 s: inside the 20 s watchdog
+                            else if (t - t0 > 1000000000ull) {   // 1 s: name the lost arrival, stage what landed
+                                unsigned long long* const aw = basalt::kernels::wait_abort_device_word();
+                                if (aw != nullptr && atomicCAS(aw, 0ull, wait_abort_code_of(
+                                        kWaitRingPub, 6u, 0u, (unsigned) g)) == 0ull) __threadfence_system();
+                                break;
+                            }
                         }
                         __nanosleep(20);
                     }
