@@ -102,7 +102,7 @@ Verifier::~Verifier() {
     if (commit_done_) cudaEventDestroy(commit_done_);
     if (ev_fork_) cudaEventDestroy(ev_fork_);
     if (ev_rg_) cudaEventDestroy(ev_rg_);
-    if (ev_join_) cudaEventDestroy(ev_join_);
+    for (cudaEvent_t e : ev_join_) if (e) cudaEventDestroy(e);   // the step-9 4-hardening
     if (ev_opt_) cudaEventDestroy(ev_opt_);
     if (fence_ev_) cudaEventDestroy(fence_ev_);
     if (prof_) cudaFree(prof_);
@@ -357,11 +357,16 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
     *(volatile uint32_t*) h_pend_ = 0;
     if (cudaEventCreateWithFlags(&commit_done_, cudaEventDisableTiming) != cudaSuccess ||
         cudaEventCreateWithFlags(&ev_fork_, cudaEventDisableTiming) != cudaSuccess ||
-        cudaEventCreateWithFlags(&ev_join_, cudaEventDisableTiming) != cudaSuccess ||
         cudaEventCreateWithFlags(&ev_rg_, cudaEventDisableTiming) != cudaSuccess) {
         err = "verify: event create failed";
         return false;
     }
+    ev_join_.assign((size_t) (le_ - lb_ + 1), nullptr);   // the step-9 4-hardening: per-layer join events
+    for (cudaEvent_t& e : ev_join_)
+        if (cudaEventCreateWithFlags(&e, cudaEventDisableTiming) != cudaSuccess) {
+            err = "verify: event create failed";
+            return false;
+        }
     {
         int least = 0, greatest = 0;
         bool qok = cudaDeviceGetStreamPriorityRange(&least, &greatest) == cudaSuccess;

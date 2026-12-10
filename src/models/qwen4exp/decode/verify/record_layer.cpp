@@ -79,7 +79,8 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
         // the rows' write, post-ops, history advance and snapshots in two launches, the value projection on the side
         // stream beside the key's
         cudaStream_t pside = v_.sh_hi_ != nullptr ? v_.sh_hi_ : v_.sh_cs_;
-        const bool ple_fork = !v_.prof_on_ && pside != nullptr && v_.ev_fork_ != nullptr && v_.ev_join_ != nullptr;
+        const bool ple_fork = !v_.prof_on_ && pside != nullptr && v_.ev_fork_ != nullptr &&
+                         l - v_.lb_ >= 0 && (size_t) (l - v_.lb_) < v_.ev_join_.size() && v_.ev_join_[(size_t) (l - v_.lb_)] != nullptr;
         if (ple_side) {
             cudaStreamWaitEvent(cs, v_.ev_ple_join_, 0);
         } else {
@@ -89,10 +90,10 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
                     cudaStreamWaitEvent(pside, v_.ev_fork_, 0);
                     bf16_gemv_fp32_mmvf_multi(v_.ple_, N, ss.ple.w.value_bf16,
                                               v_.z_, N, N, N, n, pside);
-                    cudaEventRecord(v_.ev_join_, pside);
+                    cudaEventRecord(v_.ev_join_[(size_t) (l - v_.lb_)], pside);
                 }
                 ple_key_rows(v_.ple_, n, ss.ple.w, v_.xn_, v_.ple_q8_, cs);
-                if (ple_fork) cudaStreamWaitEvent(cs, v_.ev_join_, 0);
+                if (ple_fork) cudaStreamWaitEvent(cs, v_.ev_join_[(size_t) (l - v_.lb_)], 0);
                 else bf16_gemv_fp32_mmvf_multi(v_.ple_, N, ss.ple.w.value_bf16,
                                                v_.z_, N, N, N, n, cs);
             } catch (const std::exception& e) {
@@ -236,7 +237,8 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
     stamp(l, 16);
     bool routed = false;   // the fused read ran the router too
     const bool sh_fork = !v_.prof_on_ && v_.sh_cs_ != nullptr && v_.ev_fork_ != nullptr &&
-                         v_.ev_join_ != nullptr;
+                         l - v_.lb_ >= 0 && (size_t) (l - v_.lb_) < v_.ev_join_.size() &&
+                         v_.ev_join_[(size_t) (l - v_.lb_)] != nullptr;
     cudaStream_t sh_stream = sh_fork ? (v_.sh_hi_ != nullptr ? v_.sh_hi_ : v_.sh_cs_) : cs;
     // the ring on its own stream, forked after the router, joined where the side branch is
     const bool pk_ring = dm && sh_fork && sh_stream == v_.sh_hi_ && v_.ring_hi_ != nullptr;
@@ -457,7 +459,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
             err = std::string("verify shared expert: ") + e.what();
             return false;
         }
-        if (sh_fork) cudaEventRecord(v_.ev_join_, sh_stream);
+        if (sh_fork) cudaEventRecord(v_.ev_join_[(size_t) (l - v_.lb_)], sh_stream);
         }
     }
     // dm: the route kernel wrote nat_xq_ (q8_1 rows); a float-row layer's grouped call and a tile layer's gate/up read

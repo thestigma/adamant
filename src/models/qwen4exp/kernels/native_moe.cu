@@ -222,6 +222,12 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
         }
         if (cpu)
             while (ld_acquire_gpu(cpu_seen) != ring) __nanosleep(32);
+        // the step-9 E3 completion: mirror the FINAL cseen mark (the pmark/bare store above the
+        // self-check) into strip site 2. The round-2 'kind 32' combine took the !cpu path
+        // (plan32 counts[0] = 0) -- this write makes a never-marked combine (w2 stale/0)
+        // distinguishable from a mark the commit's reader lost.
+        if (cseen_site2)
+            *(volatile uint32_t*) (cseen_site2 + 2) = pmark ? (ring | 0x40000000u) : ring;
     }
     // every other mapped row's load is issued before the first one is used
 #pragma unroll

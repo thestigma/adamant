@@ -652,7 +652,14 @@ private:
     cudaStream_t sh_hi_ = nullptr;   // the shared expert's side stream at the greatest priority
     cudaStream_t sh_hi2_ = nullptr;  // its up projection's, beside the gate projection
     cudaEvent_t ev_sh2_ = nullptr;
-    cudaEvent_t ev_fork_ = nullptr, ev_join_ = nullptr;
+    cudaEvent_t ev_fork_ = nullptr;
+    // the step-9 Qwen4Max 4-hardening: ONE ev_join_ was shared by the PLE fork (record_layer.cpp:92),
+    // the gdnf side branches (record_gdn.cpp:98/:135) and the shared chain (:460) across all 48 layers;
+    // during capture a record with no matching wait (or two records before one wait) silently rewires
+    // graph edges -- the ring-33 dump showed combine4 STARTING (strip[2]) while grouped-gate/up never
+    // did (strip[0]), i.e. the :201 wait of a stale or rewired ev_join_ became a no-op. Per-layer join
+    // events make aliasing structurally impossible.
+    std::vector<cudaEvent_t> ev_join_;   // [l - lb_] for the window's layers
     cudaEvent_t ev_rg_ = nullptr;   ///< the router's launch, which also dotted the shared expert's gate input
     cudaStream_t qs_[3] = {nullptr, nullptr, nullptr};   // a QSA layer's branches
     cudaEvent_t qev_[5] = {nullptr, nullptr, nullptr, nullptr, nullptr};
