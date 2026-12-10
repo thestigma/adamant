@@ -106,7 +106,7 @@ void dec_moe_glue(const NativeExpertLayout& L, const DmGlueArgs& a_in, void* scr
     const int d_rows = kDown40Type(L.d_type) ? 32 : (L.d_type == 42 ? 16 : 8);
     const dim3 gd((unsigned) ((L.n_embd + d_rows - 1) / d_rows), (unsigned) gy);
     switch (L.d_type) {
-#define DM_DOWN(T) case T: launch_down<T>(gd, s, P->ptr, P->start, P->counts, P->dst, hq, L, out, true); break;
+#define DM_DOWN(T) case T: launch_down<T>(gd, s, nullptr, P->ptr, P->start, P->counts, P->dst, hq, L, out, true); break;
         DM_D_FMTS(DM_DOWN)
 #undef DM_DOWN
         default: basalt::log::error("basalt", "dec_moe_glue: down %d", L.d_type); std::exit(1);
@@ -463,7 +463,7 @@ void dec_moe_vram(const NativeExpertLayout& L, const DmPlan* plan, const void* x
         const int d_rows = kDown40Type(L.d_type) ? 32 : (L.d_type == 42 ? 16 : 8);
         const dim3 gd((unsigned) ((L.n_embd + d_rows - 1) / d_rows), (unsigned) cap);
         switch (L.d_type) {
-#define DM_DOWN(T) case T: launch_down<T>(gd, s, plan->ptr, plan->start, plan->counts, plan->dst, hq, L, out); break;
+#define DM_DOWN(T) case T: launch_down<T>(gd, s, nullptr, plan->ptr, plan->start, plan->counts, plan->dst, hq, L, out); break;
             DM_D_FMTS(DM_DOWN)
 #undef DM_DOWN
             default: basalt::log::error("basalt", "dec_moe_vram: down %d", L.d_type); std::exit(1);
