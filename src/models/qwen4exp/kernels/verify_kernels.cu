@@ -1289,7 +1289,7 @@ namespace { __global__ void strip_stamp_kernel(volatile uint32_t* w, uint32_t va
     if (blockIdx.x == 0 && threadIdx.x == 0) *w = value;
 }
 }  // namespace
-void strip_stamp(uint32_t* w, uint32_t value, void* stream) {
+void strip_stamp(volatile uint32_t* w, uint32_t value, void* stream) {
     strip_stamp_kernel<<<1, 1, 0, (cudaStream_t) stream>>>(w, value);
 }
 
