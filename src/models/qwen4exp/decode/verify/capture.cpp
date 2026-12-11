@@ -53,7 +53,14 @@ bool Verifier::capture(int T, std::string& err) {
         if (exec_t != nullptr) cudaGraphExecDestroy(exec_t);
         exec_t = nullptr;
         stale_t = false;
-        return capture(T, err);
+        // the step-9 v31: NO recursion -- the !ok path below runs BEFORE cudaGraphDestroy
+        // (graph), so re-entering capture() nests a BeginCapture INSIDE the parent's still-
+        // open ThreadLocal session: it fails, EndCapture returns a null graph with a bogus
+        // 'capturing stream has unjoined work', and the retry loops (the 07:24 log's
+        // repeated 'captured the N-token window' lines show the SAME latent bug on the
+        // green exe -- its success path just never surfaced the fatal parent frame). The
+        // caller destroys the parent's graph first, then retries in a fresh frame.
+        return false;
     };
     if (cudaStreamBeginCapture(cs_, cudaStreamCaptureModeThreadLocal) != cudaSuccess) {
         err = "verify: begin capture failed";
@@ -69,16 +76,17 @@ bool Verifier::capture(int T, std::string& err) {
     const cudaError_t ce = cudaStreamEndCapture(cs_, &graph);
     if (!ok) {
         if (graph) cudaGraphDestroy(graph);
-        // the step-9 v20: retry_plain no longer recurses (the nested BeginCapture inside the
-        // parent's still-open ThreadLocal capture session produced the bogus 'capturing
-        // stream has unjoined work' -- the v1-v19 T=1 constant); the graph is destroyed
-        // first, then the SAME frame retries plain
-        if (pdl_try) return retry_plain(rerr);
+        if (pdl_try) { retry_plain(rerr); return capture(T, err); }   // v31: destroy-then-retry
         err = rerr;
         return false;
     }
     if (ce != cudaSuccess) {
-        if (pdl_try) return retry_plain(cudaGetErrorString(ce));
+        if (pdl_try) {
+            const cudaError_t ce2 = ce;
+            if (graph) cudaGraphDestroy(graph);
+            retry_plain(cudaGetErrorString(ce2));
+            return capture(T, err);   // v31: destroy-then-retry
+        }
         err = std::string("verify: end capture: ") + cudaGetErrorString(ce);
         return false;
     }
