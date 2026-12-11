@@ -24,8 +24,18 @@ struct Bump {
     }
 };
 
-inline bool mapped(size_t bytes, void** h, void** d) {
-    if (cudaHostAlloc(h, bytes, cudaHostAllocMapped | (peer_portable() ? cudaHostAllocPortable : 0)) != cudaSuccess) return false;   // multi-GPU: portable only with a peer - the peer card writes its rows into them
+inline bool mapped(size_t bytes, void** h, void** d, unsigned flags = 0) {
+    // the step-9 E7 leg 4 (Qwen4Max 7 tail -- __ldcg-vs-volatile on sysmem was already A/B'd): the
+    // engine's mapped words are device->host (Windows keeps that direction coherent); the NEW
+    // host->device legs (raise_flag's h_flag_ mirror, the strip) are the first of their kind. On
+    // WDDM, cached (non-WC) mapped sysmem can trail the GPU's reads by tens of seconds -- the
+    // strip[9] = 0x90021 timing (the combine saw cpu_done = 33 ~60 s LATE, after the commit
+    // aborted at kind 32) matches exactly. WriteCombined is the documented GPU-prompt memory type.
+    if (cudaHostAlloc(h, bytes, cudaHostAllocMapped | cudaHostAllocWriteCombined |
+                      (peer_portable() ? cudaHostAllocPortable : 0) | flags) != cudaSuccess) {
+        // a driver/build without WC-mapped support: retry the cached form so the lane still boots
+        if (cudaHostAlloc(h, bytes, cudaHostAllocMapped | (peer_portable() ? cudaHostAllocPortable : 0)) != cudaSuccess) return false;
+    }
     std::memset(*h, 0, bytes);
     return cudaHostGetDevicePointer(d, *h, 0) == cudaSuccess;
 }
