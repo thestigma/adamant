@@ -471,9 +471,15 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
             // never-completing ev_join_[32] was recorded.
             if (v_.dm_ != nullptr && v_.dm_->h_strip != nullptr && l - v_.lb_ >= 0 &&
                 (size_t) (l - v_.lb_) < v_.ev_join_.size()) {
+                // the step-9 065df255 lesson: querying an event never recorded THIS pass
+                // (ev_rg_'s nested guard may not have fired) poisons the capture -- sticky,
+                // surfacing at the next launch check. ev_fork_ is always recorded at :308
+                // under this same sh_fork; ev_rg_/ev_sh2_ only when their record sites ran
+                // (tracked by the pk_z/gate-row branches above -- we cannot know here, so we
+                // query only ev_fork_: its replay state at the ev_join_ record site names
+                // whether the cs_ fork point itself was live when the chain was launched).
                 uint32_t w45 = (uint32_t) (l + 1);
-                if (v_.ev_rg_ != nullptr && cudaEventQuery(v_.ev_rg_) == cudaErrorNotReady) { cudaGetLastError(); w45 |= 0x80000000u; }
-                if (v_.ev_sh2_ != nullptr && cudaEventQuery(v_.ev_sh2_) == cudaErrorNotReady) { cudaGetLastError(); w45 |= 0x40000000u; }
+                if (cudaEventQuery(v_.ev_fork_) == cudaErrorNotReady) { cudaGetLastError(); w45 |= 0x80000000u; }
                 *(volatile uint32_t*) (v_.dm_->h_strip + 45) = w45;
             }
         }
