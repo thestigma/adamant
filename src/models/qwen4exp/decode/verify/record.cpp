@@ -27,6 +27,15 @@ using namespace verify_detail;
 // The stream is ordered pre(0) | post(0) pre(1) | post(1) pre(2) | ...: each layer's mixer and router, then its
 // experts and combine, with the next layer's mixer launched behind them.
 bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
+    // the step-9 cut's capture prerequisite: a DISCARDED PDL capture may have recorded
+    // lz_fork_/lz_join_ (at the :104 fork) without their cs_ join ever entering the graph --
+    // the event then stays pending across captures and the NEXT window's end capture fails
+    // 'capturing stream has unjoined work' (the 09:19/09:25/09:29 shape; invisible pre-cut
+    // because nothing read lz_forked_). Re-arm OUTSIDE the capture (BeginCapture runs after
+    // record_window returns in capture.cpp:58/76): a re-Record on the live stream clears the
+    // pending state, so each window starts with clean fork/join events.
+    if (lz_fork_ && !lz_forked_) cudaEventRecord(lz_fork_, cs_);
+    if (lz_join_ && !lz_forked_) cudaEventRecord(lz_join_, cs_);
     WindowRecorder recorder(*this, T, cs, err);
     return recorder.run();
 }
@@ -46,12 +55,19 @@ bool Verifier::WindowRecorder::run() {
     // gdn_commit_finish_kernel -- the commit graph's LAST node, whose gdn_commit_layers_dyn
     // spins for cseen(33) that only that combine raises:
     // combine(33) <- ... <- commit_finish <- lz_join_ <- commit(33) <- cseen(33) <- combine(33).
-    // THE CAPTURE CYCLE (GLM round-5 §6),
-    // edge-by-edge. The fork (lz_forked) already implies the post() ev_join_[l] join happened
-    // above it, so this pre() back-edge is redundant for that shape -- skip it: the cycle's
-    // only stream edge. (v1-v11 matrix: every below-:189 fork cleared the 48-ring stream
-    // because it sat behind this same wait; the :216 site keeps the guarded form.)
-    if (lz_open) cudaStreamWaitEvent(cs, v_.lz_join_, 0);   // BISECT: guard reverted
+    // THE CAPTURE CYCLE (GLM round-5 §6), edge-by-edge. The :104 fork (lz_forked_) sits above
+    // the post() ev_join_[l] join, so this pre() back-edge is the cycle's only stream edge:
+    // skip it for that shape. (v1-v11: every below-:189 fork cleared the 48-ring stream
+    // because it sat behind this same wait; the 09:15 cde4be10 rebuild re-proved the wedge.)
+    // the step-9 graph-dump cut: the :104 fork (lz_forked_) sits ABOVE the post()
+    // ev_join_[l] join, so this pre() back-edge (combine <- ... <- commit_finish <-
+    // lz_join_) is the capture cycle's only stream edge -- skip the WAIT. The 09:19 run
+    // proved the guard must NOT swallow lz_open=false: without it the next post()
+    // re-Records an unjoined lz_fork_ ('capturing stream has unjoined work').
+    if (lz_open) {
+        if (!v_.lz_forked_) cudaStreamWaitEvent(cs, v_.lz_join_, 0);
+        lz_open = false;
+    }
     if (v_.le_ < g.n_layers) {   // a layer split's earlier stage: hand the residual on, no head
         float* hout = v_.hand_out_;
         copy_from_mapped(hout, v_.R_, (int64_t) T * HC * N, cs);

@@ -213,11 +213,10 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
         dec_moe_mix_publish(v_.xq_, v_.mixed_, n, (int) N, v_.gs_m_xq_ + (size_t) r * v_.dm_->xq_stride,
                             v_.gs_m_x_ + (size_t) r * v_.dm_->x_stride, v_.dm_->m_w + 48, (uint32_t) (r + 1), gs_split, cs);
     }
-    if (lz_open) {   // BISECT: guard reverted
-    // the fork (lz_forked) implies the post() ev_join_[l] join above it, so the pre() back-edge
-    // (commit_finish -> cseen -> the combine behind it) is the cycle; skip it for that shape. (Qwen4Max §4: a commit forked
+    if (lz_open) {   // the step-9 graph-dump cut: the lz_join_ WAIT skips for the :104-forked
+    // shape (the cycle's back-edge) but the body's lz_open=false still runs (Qwen4Max §4: a commit forked
                      // before a QSA layer was never joined -- join on the flag, not lazy_layer(l))
-        cudaStreamWaitEvent(cs, v_.lz_join_, 0);
+        if (!v_.lz_forked_) cudaStreamWaitEvent(cs, v_.lz_join_, 0);
         lz_open = false;
     }
     float* xm = v_.mixed_;

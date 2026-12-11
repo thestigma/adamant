@@ -105,14 +105,11 @@ bool Verifier::WindowRecorder::post(int64_t l) {
                 pf.ids = v_.ids_; pf.n_ids = n * (int) K; pf.n_expert = (int) g.n_expert; pf.ptab = v_.dm_->ptab0 + l * g.n_expert;
             }
         }
-        if (lz_next) {   // BISECT: fork-once guard reverted
-                                      // skipped for the forked shape, lz_open is never cleared,
-                                      // so fork once per window -- a re-Recorded lz_fork_ leaves
-                                      // the commit graph's wait_event(lz_fork_) edge unjoined
+        if (lz_next) {
+            cudaEventRecord(v_.lz_fork_, cs);
             cudaStreamWaitEvent(v_.lz_s_, v_.lz_fork_, 0);
             v_.lz_forked_ = true;   // the step-9 graph-dump cut: this fork sits ABOVE the
-                                     // post() ev_join_[l] join, so the pre() lz_join_ back-edge
-                                     // (the cycle's finish->combine edge) is skipped this layer
+                                     // post() ev_join_[l] join -- see record.cpp:44
             gdn_commit_lazy(lazy_args, v_.commit_ctl_,
                             lazy_layer(l + 1) ? (int) (gdn_idx[(size_t) (l + 1)] - gdn_first) : 0,
                             v_.dm_->tags ? v_.dm_->cseen : nullptr, ring, v_.lz_s_, v_.fin_blocks_, &pf,
