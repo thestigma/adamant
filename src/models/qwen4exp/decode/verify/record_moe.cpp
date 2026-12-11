@@ -141,6 +141,23 @@ bool Verifier::WindowRecorder::post(int64_t l) {
         // RETURNED (its graph node is enqueued); word 42 = ring+1. 42 = 0 -> [B] never even
         // enqueued; 42 set + word 41 = 33 -> [B] passed and the stall is [D]/[D']/launch.
         basalt::kernels::strip_stamp(v_.dm_->h_strip + 42, ring + 1u, cs);
+        // the step-9 GLM §4 cut: [D]'s waits hoisted ABOVE the experts call -- they depend only
+        // on pre()'s side branches (ev_fork_ recorded in pre; sh_cs_/sh_hi_/pside chains),
+        // never on post()'s [B], so this reorder cannot create a cycle. 930f3077 convicted
+        // [D]: word 42 = 33 (experts returned) while word 43 = 0 (ev_join_[32] never passed).
+        if (lz_next && !v_.device_plan_ && !v_.prof_on_ && (v_.sh_hi_ != nullptr || v_.sh_cs_ != nullptr) &&
+            v_.ev_fork_ != nullptr &&
+            l - v_.lb_ >= 0 && (size_t) (l - v_.lb_) < v_.ev_join_.size() &&
+            v_.ev_join_[(size_t) (l - v_.lb_)] != nullptr) {   // the step-9 v10: lz_next (the fork
+                                 // happens below), not lz_forked (set only after it) -- the
+                                 // 930f3077 shape's !lz_forked was TRUE at :104 and FALSE here,
+                                 // silently keeping the [D] wait in its starved position
+            cudaStreamWaitEvent(cs, v_.ev_join_[(size_t) (l - v_.lb_)], 0);
+            basalt::kernels::strip_stamp(v_.dm_->h_strip + 43, ring + 1u, cs);
+            if (ring_fork) cudaStreamWaitEvent(cs, v_.ev_ring_join_, 0);   // the ring's launch
+            if (ring_fork)
+                basalt::kernels::strip_stamp(v_.dm_->h_strip + 44, ring + 1u, cs);
+        }
         if (v_.dm_->stage_src != nullptr && v_.batch_rec_) {   // the staged share, once its copy is in staging
             cudaStreamWaitEvent(cs, v_.dm_->st_join, 0);
             PdlScope pst(false);
@@ -220,17 +237,6 @@ bool Verifier::WindowRecorder::post(int64_t l) {
     // and crashing the mtp relay at stream-sync. The cycle's shared-chain back-edge is cut by
     // the !lz_forked skip below instead, narrowed to !device_plan_ (the strip[4] pool-return
     // witness proves m_flag_ >= ring already in that shape).
-    if (!lz_forked && !v_.device_plan_ && !v_.prof_on_ && (v_.sh_hi_ != nullptr || v_.sh_cs_ != nullptr) &&
-        v_.ev_fork_ != nullptr &&
-        l - v_.lb_ >= 0 && (size_t) (l - v_.lb_) < v_.ev_join_.size() && v_.ev_join_[(size_t) (l - v_.lb_)] != nullptr) {
-        cudaStreamWaitEvent(cs, v_.ev_join_[(size_t) (l - v_.lb_)], 0);
-        // the step-9 GLM §3 stamp [D]: the ev_join_[l] wait is passed; word 43 = ring+1.
-        basalt::kernels::strip_stamp(v_.dm_->h_strip + 43, ring + 1u, cs);
-        if (ring_fork) cudaStreamWaitEvent(cs, v_.ev_ring_join_, 0);   // the ring's launch
-        // the step-9 GLM §3 stamp [D']: the ev_ring_join_ wait is passed; word 44 = ring+1.
-        if (ring_fork)
-            basalt::kernels::strip_stamp(v_.dm_->h_strip + 44, ring + 1u, cs);
-    }
     if (dm) {
         // the combine polls the peers' rows themselves (with further peers always: the wait counts one done word);
         // one peer's done word also ends the poll, but with further peers only a release does (word 60).  Without
