@@ -477,6 +477,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
                 *(volatile uint32_t*) (v_.dm_->h_strip + 45) = w45;
             }
         }
+        }
     }
     // dm: the route kernel wrote nat_xq_ (q8_1 rows); a float-row layer's grouped call and a tile layer's gate/up read
     // mixed_, which stays live until post
