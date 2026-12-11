@@ -108,8 +108,11 @@ bool Verifier::WindowRecorder::post(int64_t l) {
         if (lz_next) {
             cudaEventRecord(v_.lz_fork_, cs);
             cudaStreamWaitEvent(v_.lz_s_, v_.lz_fork_, 0);
-            v_.lz_forked_ = true;   // the step-9 graph-dump cut: this fork sits ABOVE the
-                                     // post() ev_join_[l] join -- see record.cpp:44
+            // the step-9 v39: the :104 store REMOVED -- v38's run (11:01) proved the store
+            // inside the fork branch is the T=1 'unjoined work' trigger on the v31 retry
+            // shape; the :216 guard reads the never-stored member (inert, the 10:00-v18
+            // configuration that survived T=1) until a store site that survives the retry
+            // recursion is found
             gdn_commit_lazy(lazy_args, v_.commit_ctl_,
                             lazy_layer(l + 1) ? (int) (gdn_idx[(size_t) (l + 1)] - gdn_first) : 0,
                             v_.dm_->tags ? v_.dm_->cseen : nullptr, ring, v_.lz_s_, v_.fin_blocks_, &pf,
