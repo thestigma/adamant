@@ -256,6 +256,13 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
                          (hdr && ring_hdr->n_cpu > 0) || (hdr && ring_hdr->ring_counts[3] > 0);
         pmark = !cpu && (__ldcv((const unsigned int*) &plan->counts[2]) > 0u ||
                          (hdr && ring_hdr->n_peer > 0) || (hdr && ring_hdr->ring_counts[2] > 0));
+        // the step-9 7c6d5143 proof: the word-30 witness uses the IDENTICAL __ldcv expression
+        // as the gate and lands 32 -- yet strip[2] = 32|site4 says cpu = false. Witness the
+        // booleans themselves (words 33/34).
+        if (cseen_site2 && blockIdx.x == 0 && blockIdx.y == 0 && threadIdx.x == 0) {
+            *(volatile uint32_t*) (cseen_site2 + 33) = (cpu ? 1u : 0u) | 0x02100000u;
+            *(volatile uint32_t*) (cseen_site2 + 34) = (pmark ? 1u : 0u) | 0x02200000u;
+        }
         // the step-9 a90fc15d proof: mode 1's :98-101 counts[0]/[2] stores land (strip[1] = 40 groups,
         // pmark = 33|0x40000000 needs counts[2] = 1) while counts[3] = s_ncpu stays 0 at the combine's
         // read -- and the :64 a.plan->counts[3] write is the SIDE stream's separate DmPlan (the ring
