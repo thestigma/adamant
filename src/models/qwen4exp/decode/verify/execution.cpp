@@ -296,8 +296,18 @@ int Verifier::serve_poll(PoolMultiFn pool, void* user, std::string& err) {
             }
             if (basalt::kernels::wait_abort_code() != 0) {   // the step-9 E1: a bounded device wait
                 // aborted -- stop serving garbage rings; report the TRUE layer and dump at the wedge.
+                // the step-9 v87: the v76 strip[56] witness RE-ADDED (the v77-v86 churn
+                // silently lost the execution.cpp edit -- which retro-invalidates the
+                // 'strip[56]=0 => the gate never opened' inference the v77/v86 commits
+                // cite), plus release_gpu_waits BEFORE dm_note() with the words-only 0 ms
+                // arm: v86 proved strip[57]=1 (the 60 s break runs) while 58/59/60=0 --
+                // only the ring-33 lead thread reaches the raise, so the host's sticky
+                // word may never land for this gate; strip[53/54/55] then name
+                // release_gpu_waits' own path on the 500 line for the first time
+                if (dm_ && dm_->h_strip)
+                    *(volatile uint32_t*) (dm_->h_strip + 56) = 0x03800000u | 1u;
+                const bool drained = release_gpu_waits(0);
                 const std::string words = dm_note();
-                const bool drained = release_gpu_waits(5000);
                 err = "verify: device wait aborted at layer " + std::to_string(l) + words + released_note(drained) + peer_released();
                 return -1;
             }
