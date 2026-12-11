@@ -226,13 +226,12 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
                      // and the run()-tail join (record.cpp -- guarding THAT produced the
                      // 10:13/10:18 v22/v24 'unjoined work' 503s when the flag write sat
                      // after the wait it was supposed to skip)
-        // the step-9 v45: the wait is skipped ONLY on the plain-PDL retry pass (v_.pdl_rec_
-        // false) -- the PDL capture pass stays byte-identical to the 09:15 green shape (the
-        // v1-v44 'T=1 unjoined work' class is a PDL-pass artifact of the skip), and the
-        // plain graph (the one that actually replays wedged windows) drops the cycle's
-        // back-edge: combine(33) <- ... <- commit_finish <- lz_join_ <- commit(33) <-
-        // cseen(33) <- combine(33)
-        if (!v_.pdl_rec_) { cudaStreamWaitEvent(cs, v_.lz_join_, 0); }
+        v_.lz_forked_ = true;   // the step-9 v47: THE live observation -- the v26-v41 era
+                                 // read a never-stored member (the :216 write was lost in
+                                 // comment churn), so every 'lesson' from guarded waits
+                                 // (the :54 'unjoined work' 503s, the :104-store trigger)
+                                 // is invalid. This store + the skipped wait below is the
+                                 // graph-dump cycle's back-edge cut, single site, live flag
         lz_open = false;
     }
     float* xm = v_.mixed_;

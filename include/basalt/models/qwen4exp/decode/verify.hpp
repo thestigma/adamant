@@ -741,6 +741,12 @@ private:
     cudaStream_t lz_s_ = nullptr;
     cudaEvent_t lz_fork_ = nullptr, lz_join_ = nullptr;
     bool lz_pending_ = false;                       ///< a commit whose lazy layers no window has applied yet
+    bool lz_forked_ = false;                        ///< the step-9 graph-dump cut: the :216
+                                                    ///  pre() observation named the :104 fork
+                                                    ///  this capture (v47: verified-live --
+                                                    ///  the v26-v41 era read a never-stored
+                                                    ///  member, invalidating every 'lesson'
+                                                    ///  learned from guarded waits)
     bool finisher_on() const;                        ///< solo windows start with the finisher
     bool lazy_on() const;                            ///< the GDN layers after the first are committed lazily
     bool commit_begun() const;                       ///< the begin kernel of the last async commit has run
