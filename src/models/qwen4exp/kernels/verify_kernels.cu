@@ -527,6 +527,12 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
     while (!tier_wait(v = *(const volatile uint32_t*) stop) && v != stop_value) {
         asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(tn));
         if (tn - tb > 60000000000ull) {   // 60 s (the step-9 probe): outlasts a cold first CPU-tier pool dispatch
+            // the step-9 v85: the strip[57] witness MOVED before the aw-null branch --
+            // v78's store sat INSIDE 'if (aw != nullptr && atomicCAS...)', so a null
+            // pf.abort (the host-resolved pointer) hid the break; this names the 60 s
+            // timeout arm unconditionally on the proven m_strip page
+            if (strip)
+                *(volatile uint32_t*) (strip + 57) = 0x03900000u | 1u;
             if (aw != nullptr && atomicCAS((unsigned long long*) aw, 0ull,
                     wait_abort_code_of(kWaitLazyTier, (unsigned) v, 0u, (unsigned) stop_value)) == 0ull) {
                 // the step-9 v77: the v66 dual-writer idiom on the abort word -- v76 proved
