@@ -134,6 +134,32 @@ std::string Verifier::dm_note() const {
             s += " " + std::to_string(rd((const uint32_t*) d->h_strip + i));
     const unsigned long long ac = basalt::kernels::wait_abort_code();
     if (ac != 0ull) s += ", abort " + basalt::kernels::wait_abort_text(ac);
+    // the step-9 GLM round-5 L1: the event matrix -- cudaEventQuery every edge event at abort
+    // time. r = ready, p = pending (recorded this window, work unfinished), - = not recorded.
+    // The word-41 method proved the stall is upstream of the combine; events are where an
+    // upstream cs_ stall parks. ev_join_ prints one letter per window layer (l - lb_).
+    {
+        auto q = [](cudaEvent_t e) -> char {
+            if (e == nullptr) return '-';
+            const cudaError_t r = cudaEventQuery(e);
+            if (r == cudaSuccess) { cudaGetLastError(); return 'r'; }
+            if (r == cudaErrorNotReady) { cudaGetLastError(); return 'p'; }
+            cudaGetLastError();
+            return '-';
+        };
+        s += ", events:";
+        s += " fork="; s += q(ev_fork_);
+        s += " rg="; s += q(ev_rg_);
+        s += " sh2="; s += q(ev_sh2_);
+        s += " ring="; s += q(ev_ring_);
+        s += " ringJ="; s += q(ev_ring_join_);
+        s += " pleF="; s += q(ev_ple_fork_);
+        s += " pleJ="; s += q(ev_ple_join_);
+        s += " lzF="; s += q(lz_fork_);
+        s += " lzJ="; s += q(lz_join_);
+        s += " join=";
+        for (size_t i = 0; i < ev_join_.size(); ++i) s += q(ev_join_[i]);
+    }
     // the step-9 §3.2 revival: the E1 device-plan dump over a FRESH non-blocking stream -- the legacy/default
     // stream is ordered behind the wedged work (the round-1 hazard), but a private stream is not, and a
     // 64-byte D2H rides the copy engine, not the SMs the spinners occupy. 35 rings published proves the
