@@ -445,7 +445,7 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
             // strip[2] = 32|pmark split cannot otherwise coexist) -- ld.acquire.gpu is the
             // engine's own cross-block arrival primitive (pk_moe.cuh:33, :359's "arrival can
             // be lost to the reset race" comment says the same about .cg-class loads).
-            const bool more = c < must || (stop != nullptr && ld_acquire_gpu_local(stop) != stop_value);
+            const bool more = c < must || (stop != nullptr && __ldcv(stop) != stop_value);   // the step-9: .cv refresh class (the :154 idiom) -- the 7a990e29 strip[8]/strip[9] proof the mark lands in microseconds; .cg/acquire readers never re-fetch it
             s_i = c < total && more ? (int) atomicAdd(claim, 1u) : total;
         }
         __syncthreads();
@@ -497,7 +497,7 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
     asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(tn));
     const unsigned long long tb = tn;
     uint32_t v;
-    while (!tier_wait(v = ld_acquire_gpu_local(stop)) && v != stop_value) {   // the step-9: acquire pairs the combine's st.release.sys
+    while (!tier_wait(v = __ldcv(stop)) && v != stop_value) {   // the step-9: .cv refresh class pairs the combine's st.release.sys
         asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(tn));
         if (tn - tb > 60000000000ull) {   // 60 s (the step-9 probe): outlasts a cold first CPU-tier pool dispatch
             if (aw != nullptr && atomicCAS((unsigned long long*) aw, 0ull,
@@ -515,7 +515,7 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
     if (!tier_wait(v)) {
         for (unsigned i = 0; i < 4096u; ++i) {   // ~1 s extra grace, bounded, no new channel
             __nanosleep(256);
-            if (tier_wait(v = ld_acquire_gpu_local(stop))) break;
+            if (tier_wait(v = __ldcv(stop))) break;   // the step-9: .cv refresh class
             asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(tn));
             if (tn - tb > 61000000000ull) break;
         }
@@ -551,7 +551,7 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
             const uint4 w = __ldcg((const uint4*) last);
             acc ^= w.x ^ w.y ^ w.z ^ w.w;
         }
-        if (!tier_wait(__ldcg(stop))) break;
+        if (!tier_wait(__ldcv(stop))) break;   // the step-9: .cv refresh class (the per-step re-check)
     }
     if (acc == 0x9e3779b9u) ctl->w[(size_t) kCtlWords * 10 + 1] = acc;   // keeps the reads (never in practice)
 }

@@ -30,6 +30,13 @@ bool Verifier::dm_begin(std::string& err, DecodeGaps* gm) {
     if (dm_->h_cseen != nullptr)
         *(volatile uint32_t*) dm_->h_cseen = 0;   // the step-9 6.4: cseen resets per window (it never did --
                                                    // an orphan commit's stop compare saw the PREVIOUS window's marks)
+    // the step-9 7a990e29 proof: with the 6.4 remap REVERTED (h_cseen = nullptr) the device word
+    // kept the PREVIOUS window's marks across dm_begin -- the strip[9] = 33 write lands in
+    // microseconds (same thread, after the 0x80000000 mark) while the dump read cseen = 0 (the
+    // cudaMalloc'd word is never zeroed per window AND the __ldcg reader caches L1-stale).
+    if (dm_->cseen != nullptr)
+        cudaMemsetAsync(dm_->cseen, 0, 4, cs_);   // the window's own stream: ordered after the
+                                                   // previous window's last combine mark
     if (dm_->h_pub != nullptr)
         for (int64_t i = 0; i < dm_->rings; ++i)   // the step-9: the doorbell array resets per window too
             *(volatile uint32_t*) (dm_->h_pub + i * 4) = 0;
