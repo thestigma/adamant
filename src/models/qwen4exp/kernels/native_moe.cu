@@ -151,7 +151,7 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
                                    const volatile uint32_t* tag_done = nullptr, uint32_t ring = 0,
                                    const volatile uint32_t* cpu_done = nullptr, unsigned* cpu_seen = nullptr,
                                    const float* __restrict__ sh_gate = nullptr, const DmRing* ring_hdr = nullptr,
-                                   const unsigned* landed = nullptr) {
+                                   volatile const unsigned* landed = nullptr) {   // the step-9 69d8c441 proof: the launcher's own witness (strip[14/15] = non-null) vs the kernel's strip[12] = -1 -- cudaLaunchKernelEx dropped the const unsigned* tail; the non-const-volatile twin class of m_strip/h_ring
     static_assert(!WAITC || (TAG && !DEP), "the CPU pool's word is waited for inside a plain launch");
     __shared__ int s_kind[16];
     // the next kernel (the hc read) may start its blocks and stage weights while this one waits
@@ -356,7 +356,7 @@ void dec_moe_combine(const float* parts, const float* peer_rows_m, const float* 
                      const volatile uint32_t* peer_done_m, const volatile uint32_t* host_flag_m, uint32_t ring,
                      void* stream, bool dep, const volatile uint32_t* tag_done, const volatile uint32_t* cpu_done,
                      unsigned* cpu_seen, const float* shared_gate, uint32_t* strip, const DmRing* ring_hdr,
-                     const unsigned* landed) {
+                     volatile const unsigned* landed) {
     // the step-9 252a8540 proof: strip[12] = -1 (the hdr-null sentinel) -- instrument the
     // LAUNCHER's own view of the two pointers (host writes; the strip[4] class proves they land)
     // to separate "the recorder passed nullptr" from "cudaLaunchKernelEx dropped the tail args".
