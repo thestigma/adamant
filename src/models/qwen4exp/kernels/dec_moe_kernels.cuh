@@ -119,6 +119,12 @@ __global__ void __launch_bounds__(kDmThreads) dm_route_kernel(DmRouteArgs a) {
             r->ring_counts[1] = s_ne;
             r->ring_counts[2] = npeers;
             r->ring_counts[3] = s_ncpu;
+            // the step-9 9912ac8f proof: the last-arrival arm's signal NEVER fired (mode 2's spin
+            // always hit its 5 s bound) -- but THIS block's ring_m stores demonstrably land (the
+            // host dump reads n_cpu = 80, the combine reads ring_counts[2] = 1). Signal the
+            // arrival from here: the same store, the same block, the proven landing path.
+            if (a.pub_ctr != nullptr)
+                *(volatile uint32_t*) (a.pub_ctr + 3) = 1u;
             // the step-9 (strip[8] = 0 proof): mode 2's doorbell fires from ITS last-arriving block;
             // mode 1's block-0 header mirror can still trail it in block-scheduling order. The
             // doorbell block below now spins on this dedicated arrival (the proven :385/:405/:424
@@ -173,10 +179,6 @@ __global__ void __launch_bounds__(kDmThreads) dm_route_kernel(DmRouteArgs a) {
         if (arrived == gridDim.x) {
             *a.ctr = 0u;
             if (a.stats != nullptr) a.stats[0] = dm_clock();
-            if (pub && a.pub_ctr != nullptr)   // the step-9: mode 1's LAST-arriving block (the
-                *(volatile uint32_t*) (a.pub_ctr + 3) = 1u;   // :155 atomicAdd arm -- the engine's
-                                               // PROVEN device-RMW-visible channel; the block-0
-                                               // plain store never executed (a90fc15d strip[8]=0))
             if (pub && a.pub_ctr != nullptr) {   // the step-9: mode 1's last-arrival arm signals
                 unsigned long long t0 = 0;       // pub_ctr[3]; wait for it (bounded, abort-named
                 for (unsigned i = 0; *(volatile uint32_t*) (a.pub_ctr + 3) == 0u; ++i) {   // like
