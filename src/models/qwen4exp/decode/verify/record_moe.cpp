@@ -105,6 +105,17 @@ bool Verifier::WindowRecorder::post(int64_t l) {
                 pf.ids = v_.ids_; pf.n_ids = n * (int) K; pf.n_expert = (int) g.n_expert; pf.ptab = v_.dm_->ptab0 + l * g.n_expert;
             }
         }
+        if (lz_next) {
+            cudaEventRecord(v_.lz_fork_, cs);
+            cudaStreamWaitEvent(v_.lz_s_, v_.lz_fork_, 0);
+            gdn_commit_lazy(lazy_args, v_.commit_ctl_,
+                            lazy_layer(l + 1) ? (int) (gdn_idx[(size_t) (l + 1)] - gdn_first) : 0,
+                            v_.dm_->tags ? v_.dm_->cseen : nullptr, ring, v_.lz_s_, v_.fin_blocks_, &pf,
+                            (uint32_t*) v_.dm_->m_strip);
+            cudaEventRecord(v_.lz_join_, v_.lz_s_);
+            lz_open = true;
+            lz_forked = true;
+        }
         if (glue_on) {
             DmGlueArgs ga;
             ga.ids = v_.ids_; ga.ptab = v_.dm_->ptab0 + l * g.n_expert;
@@ -199,22 +210,14 @@ bool Verifier::WindowRecorder::post(int64_t l) {
     // lz_fork_ point) -> ... -> commit(l+1) -> cseen(l+1) -> combine(l+1). The back-edge is
     // THIS wait: skip it when the branch already forked (the z-side inputs pf/ids_/ptab0 were
     // read before the fork, so the chain's own ordering stays intact).
-    // the step-9 v8: the fork sits BELOW the :189 m_flag_ wait (v1/v4's mtp-relay-safe side)
-    // and ABOVE the ev_join_[l] wait (the cycle's shared-chain back-edge) -- the commit(l+1)
-    // cseen spin is no longer gated by ev_join_[l] on cs_, and no node above the fork depends
-    // on the pool raise. pf/ids_/ptab0/cseen are produced earlier in the dm block (:105).
-    if (lz_next) {
-        cudaEventRecord(v_.lz_fork_, cs);
-        cudaStreamWaitEvent(v_.lz_s_, v_.lz_fork_, 0);
-        gdn_commit_lazy(lazy_args, v_.commit_ctl_,
-                        lazy_layer(l + 1) ? (int) (gdn_idx[(size_t) (l + 1)] - gdn_first) : 0,
-                        v_.dm_->tags ? v_.dm_->cseen : nullptr, ring, v_.lz_s_, v_.fin_blocks_, &pf,
-                        (uint32_t*) v_.dm_->m_strip);
-        cudaEventRecord(v_.lz_join_, v_.lz_s_);
-        lz_open = true;
-        lz_forked = true;
-    }
-    if (!v_.prof_on_ && (v_.sh_hi_ != nullptr || v_.sh_cs_ != nullptr) && v_.ev_fork_ != nullptr &&
+    // the step-9 v9: the ONLY mtp-safe fork position is the :104 one (ABOVE the :189
+    // wait_flag_ge device-spin kernel, elementwise.cu:219) -- every below-:189 fork (v1/v4/v6/
+    // v8) orders lz_s_ transitively behind m_flag_, deadlocking the host pool that raises it
+    // and crashing the mtp relay at stream-sync. The cycle's shared-chain back-edge is cut by
+    // the !lz_forked skip below instead, narrowed to !device_plan_ (the strip[4] pool-return
+    // witness proves m_flag_ >= ring already in that shape).
+    if (!lz_forked && !v_.device_plan_ && !v_.prof_on_ && (v_.sh_hi_ != nullptr || v_.sh_cs_ != nullptr) &&
+        v_.ev_fork_ != nullptr &&
         l - v_.lb_ >= 0 && (size_t) (l - v_.lb_) < v_.ev_join_.size() && v_.ev_join_[(size_t) (l - v_.lb_)] != nullptr) {
         cudaStreamWaitEvent(cs, v_.ev_join_[(size_t) (l - v_.lb_)], 0);
         if (ring_fork) cudaStreamWaitEvent(cs, v_.ev_ring_join_, 0);   // the ring's launch
