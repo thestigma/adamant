@@ -172,7 +172,7 @@ std::string Verifier::dm_note() const {
     {
         auto q = [](cudaEvent_t e) -> char {
             if (e == nullptr) return '-';
-            const cudaError_t r = cudaEventQuery(e);
+            const cudaError_t r = basalt::kernels::ev_query("dm_note.q", e);
             if (r == cudaSuccess) { cudaGetLastError(); return 'r'; }
             if (r == cudaErrorNotReady) { cudaGetLastError(); return 'p'; }
             cudaGetLastError();

@@ -117,6 +117,23 @@ unsigned long long wait_abort_code() {
     return 0ull;
 }
 
+cudaError_t ev_query(const char* site, cudaEvent_t e) {
+    // the step-9 v119 (GLM 5.3 followup1 §1.3): the registry -- see wait_abort.hpp.
+    // The null guard makes a never-created handle visible as EV-NULL (class iv)
+    // instead of an InvalidValue driver hit; a non-zero rc names the handle VALUE so
+    // it can be matched against create/destroy sites (class i/ii) or the device
+    // binding (class iii) in the SAME run that shows the memcheck hit.
+    if (e == nullptr) {
+        basalt::log::raw("EV-NULL query site=%s", site);
+        return cudaErrorInvalidValue;
+    }
+    const cudaError_t r = cudaEventQuery(e);
+    if (r != cudaSuccess && r != cudaErrorNotReady)
+        basalt::log::raw("EV-FAIL query site=%s handle=%p rc=%d (%s)",
+                         site, (void*) e, (int) r, cudaGetErrorString(r));
+    return r;
+}
+
 std::string wait_abort_text(unsigned long long code) {
     const unsigned who = (unsigned) (code >> 56) & 0x7fu;
     char buf[128];

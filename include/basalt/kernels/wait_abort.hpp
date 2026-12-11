@@ -37,6 +37,13 @@ void wait_abort_release();
 /// Tests only: clear the word.
 void wait_abort_clear();
 
+// the step-9 v119 (GLM 5.3 followup1 §1.3): the event-query registry -- a debug-instrumented
+// wrapper that names the SITE, the handle VALUE and the return code on every query, so the
+// memcheck 'Program hit cudaErrorInvalidValue on cudaEventQuery' line can be matched to a
+// specific call in one run. Null handles are answered locally (never a driver call); rc != 0
+// logs EV-FAIL with the handle. Replace cudaEventQuery(e) with ev_query("site", e).
+cudaError_t ev_query(const char* site, cudaEvent_t e);
+
 }  // namespace basalt::kernels
 
 #if defined(__CUDACC__)

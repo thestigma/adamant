@@ -1,4 +1,5 @@
 #include "basalt/models/qwen4exp/shared_names.hpp"
+#include "basalt/kernels/wait_abort.hpp"   // the step-9 v119: ev_query registry
 #include "context.hpp"
 
 namespace basalt::models::qwen4exp::generate {
@@ -113,7 +114,7 @@ int decode(Context& context) {
         auto apply_pending = [&](bool wait) {
             if (pending.empty()) return;
             if (wait) cudaEventSynchronize(adapt_ev);
-            else if (cudaEventQuery(adapt_ev) != cudaSuccess) {
+            else if (basalt::kernels::ev_query("load.adapt_ev", adapt_ev) != cudaSuccess) {
                 return;
             }
             adapt_ev_live = false;

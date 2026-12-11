@@ -1,5 +1,6 @@
 // src/models/qwen4exp/serve/tiers.cpp - tiers operations for the persistent engine.
 #include "basalt/models/qwen4exp/shared_names.hpp"
+#include "basalt/kernels/wait_abort.hpp"   // the step-9 v119: ev_query registry
 #include "qfn_engine.hpp"
 
 namespace basalt::models::qwen4exp::serve {
@@ -148,12 +149,12 @@ void QfnEngine::apply_pending(bool wait, bool exchanges) {
     if (pending.empty()) return;
     if (wait) {
         if (!sync_event(adapt_ev, "adaptive tier sync")) return;
-    } else if (cudaEventQuery(adapt_ev) != cudaSuccess) return;
+    } else if (basalt::kernels::ev_query("tiers.adapt_ev", adapt_ev) != cudaSuccess) return;
     for (auto& st : stages)
         if (st->adapt_live) {
             if (wait) {
                 if (!sync_event(st->adapt_ev, "adaptive stage sync")) return;
-            } else if (cudaEventQuery(st->adapt_ev) != cudaSuccess) return;
+            } else if (basalt::kernels::ev_query("tiers.st_adapt_ev", st->adapt_ev) != cudaSuccess) return;
         }
     for (auto& st : stages) st->adapt_live = false;
     if (exchanges) src.commit_exchanges();   // the resident RAM mode: the evicted experts take their places in RAM
