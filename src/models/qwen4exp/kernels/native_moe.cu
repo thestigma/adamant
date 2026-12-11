@@ -248,11 +248,11 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
             if (*(const volatile uint32_t*) (cseen_site2 + 31) == 0u) {   // the step-9 d02b3bb7:
                 // STICKY again -- if the dump shows ring != 32, the aborting ring 32's combine
                 // NEVER entered this instantiation (the PDL/ev_join_ ordering launched it late).
-                *(volatile uint32_t*) (cseen_site2 + 28) = (uint32_t) plan->counts[3] | 0x01C00000u;
-                *(volatile uint32_t*) (cseen_site2 + 35) = (uint32_t) plan->counts[0] | 0x02300000u;
-                *(volatile uint32_t*) (cseen_site2 + 29) = (uint32_t) plan->counts[2] | 0x01D00000u;
-                *(volatile uint32_t*) (cseen_site2 + 30) = (landed ? __ldcv((const unsigned int*) (landed + ring)) : 0xFFFFFFFFu) | 0x01E00000u;
-                *(volatile uint32_t*) (cseen_site2 + 31) = ring | 0x01F00000u;
+                __stcg(cseen_site2 + 28, (uint32_t) plan->counts[3] | 0x01C00000u);
+                __stcg(cseen_site2 + 35, (uint32_t) plan->counts[0] | 0x02300000u);
+                __stcg(cseen_site2 + 29, (uint32_t) plan->counts[2] | 0x01D00000u);
+                __stcg(cseen_site2 + 30, (landed ? __ldcv((const unsigned int*) (landed + ring)) : 0xFFFFFFFFu) | 0x01E00000u);
+                __stcg(cseen_site2 + 31, ring | 0x01F00000u);
             }
         }
         // the step-9 7a4e9d04 round: strip[26/27] non-null vs strip[12] = -1 -- the 5th gate
@@ -266,7 +266,7 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
         const unsigned lnd_acq = landed ? ld_acquire_gpu((const unsigned int*) (landed + ring)) : 0xFFFFFFFFu;
         if (cseen_site2 && blockIdx.x == 0 && blockIdx.y == 0 && threadIdx.x == 0 &&
             *(const volatile uint32_t*) (cseen_site2 + 36) == 0u)
-            *(volatile uint32_t*) (cseen_site2 + 36) = lnd_acq | 0x02400000u;   // the step-9: STICKY
+            __stcg(cseen_site2 + 36, lnd_acq | 0x02400000u);   // the step-9: STICKY + __stcg
         // the step-9 ed580890 proof: strip[31] = 32 and strip[36] = 0x02400020 from ring 32's
         // OWN kernel (strip[2] = 32|site4) -- (lnd_acq >= ring) = (32 >= 32) evaluates FALSE in
         // codegen. The magnitude IS the arrival (landed[ring] stores the ring number): OR it.
@@ -281,8 +281,8 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
         // booleans themselves (words 33/34).
         if (cseen_site2 && blockIdx.x == 0 && blockIdx.y == 0 && threadIdx.x == 0 &&
             *(const volatile uint32_t*) (cseen_site2 + 34) == 0u) {   // the step-9: STICKY
-            *(volatile uint32_t*) (cseen_site2 + 33) = (cpu ? 1u : 0u) | 0x02100000u;
-            *(volatile uint32_t*) (cseen_site2 + 34) = (pmark ? 1u : 0u) | 0x02200000u;
+            __stcg(cseen_site2 + 33, (cpu ? 1u : 0u) | 0x02100000u);   // the step-9: __stcg = the
+            __stcg(cseen_site2 + 34, (pmark ? 1u : 0u) | 0x02200000u);   // __ldcg write twin
         }
         // the step-9 a90fc15d proof: mode 1's :98-101 counts[0]/[2] stores land (strip[1] = 40 groups,
         // pmark = 33|0x40000000 needs counts[2] = 1) while counts[3] = s_ncpu stays 0 at the combine's
