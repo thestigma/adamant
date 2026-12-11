@@ -491,6 +491,19 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
         }
         __nanosleep(256);
     }
+    // the step-9 258993f2 proof: the combine's strip[9] = 33 shows the mapped cpu_done word DOES
+    // land for the GPU's view within the bound -- yet the commit's FIRST read of the same-class
+    // word (cseen) stayed 32 and the timeout RETURNED (a false lz_join_ -> the host served rings
+    // 34-40 while the sticky abort still names 33). Re-poll the word before returning: the mark
+    // writer (combine4) demonstrably runs; only this reader's first sample was stale.
+    if (!tier_wait(v)) {
+        for (unsigned i = 0; i < 4096u; ++i) {   // ~1 s extra grace, bounded, no new channel
+            __nanosleep(256);
+            if (tier_wait(v = *(const volatile uint32_t*) stop)) break;
+            asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(tn));
+            if (tn - tb > 61000000000ull) break;
+        }
+    }
     if (!tier_wait(v)) return;
     // step k of every block covers [k * blocks + b, +1) * step of the ranges laid end to end; after its requests a block
     // reads the step's last word (it lands once that part is in L2), then looks at the stop word again
