@@ -125,12 +125,17 @@ bool Verifier::dm_init(std::string& err) {
               // (the step-9 6.4-generalization REVERTED: the mode-2 doorbell's atomicAdd/loads on a
               // WC-mapped page are the last new host->device word standing behind the ring-1
               // illegal access -- h_pub stays nullptr; the release/dm_begin arms null-check it.)
-              cudaMalloc((void**) &d->cseen, 4) == cudaSuccess && cudaMemset(d->cseen, 0, 4) == cudaSuccess &&
-              // (the step-9 6.4 remap REVERTED for the WC bisect: the combine writes cseen via
-              // st_release.sys and the commit reads it with __ldcg -- both were coherent as a
-              // plain device word for every pre-6.4 build; a WC-sysmem writer with .sys release
-              // is the prime suspect for the ring-1 illegal access. h_cseen stays nullptr:
-              // release/dm_note arms null-check it.)
+              // the step-9 v56: cseen REMAPPED (the 6.4 shape, restored now that the WC
+              // bisect retired: the strip words 24/25 witness the commit's stop pointer in a
+              // DIFFERENT allocation than the mapped window page (words 26/27) -- a
+              // cudaMalloc'd device word the combine's st.release.sys can never reach, so
+              // the claim loop exits on must-layers and tier_wait times out on the stale
+              // bare mark (kind 32) while the host's D2H dump reads cseen=33 from the same
+              // page. The mapped page is the proven host<->GPU doorbell (h_flag_/h_epoch_/
+              // m_strip): the combine's .sys release lands where the commit's volatile read
+              // re-fetches, dm_begin's reset (:30) and dm_note's UINT32_MAX release (:73)
+              // hit the SAME word; h_cseen names the host view for those arms.
+              mapped(4, (void**) &d->h_cseen, (void**) &d->cseen) &&
               cudaMalloc((void**) &d->landed, (size_t) (d->rings + 1) * 4) == cudaSuccess &&
               cudaMemset(d->landed, 0, (size_t) (d->rings + 1) * 4) == cudaSuccess;
     if (ok && cudaHostAlloc((void**) &d->landed_pin, DecMoe::kPinSlots * 4, cudaHostAllocPortable) != cudaSuccess) {
