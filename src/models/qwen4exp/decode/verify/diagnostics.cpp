@@ -72,6 +72,12 @@ bool Verifier::release_gpu_waits(int timeout_ms) {
     basalt::kernels::wait_abort_release();   // the bounded device waits (mid chain, commit finisher) fall through
     if (dm_ != nullptr && dm_->h_strip != nullptr)
         *(volatile uint32_t*) (dm_->h_strip + 54) = 0x03600000u | 1u;   // v90: the release arms ran
+    // the step-9 v107: the callback-context read of h_cseen (the seventh translation
+    // class; strip[63] = 0x03F00000 | the word) -- the driver's completion callback
+    // reads the mapped page outside any SM's L1 domain
+    if (dm_ != nullptr && dm_->h_strip != nullptr)
+        if (cs_ != nullptr && cudaStreamAddCallback(cs_, v107_cb, new V107Cb{dm_->h_cseen, dm_->h_strip}, 0) != cudaSuccess)
+            (void) cudaGetLastError();   // the stream may already be poisoned; the witness stays 0
     if (dm_ != nullptr) {   // the peer window stops at its next ring; CUDA0's waits on it pass
         *(volatile uint32_t*) (dm_->h_w + 0) = UINT32_MAX;
         *(volatile uint32_t*) (dm_->h_w + 16) = UINT32_MAX;
@@ -142,7 +148,7 @@ std::string Verifier::dm_note() const {
         s += " strip";
         // the step-9 progress strip (Qwen4Max 6.5: explicit null guard; E2/E3: all 10 words -- site 7
         // total, sites 8/9 the WAITC entry/poll-passed discriminators, 16..19 the pinned plan read).
-        for (int i = 0; i < 63 && d->h_strip != nullptr; ++i)   // the step-9: 16-23 = the :148 E4 scratch slot, 24+ = the relocated witnesses
+        for (int i = 0; i < 64 && d->h_strip != nullptr; ++i)   // the step-9: 16-23 = the :148 E4 scratch slot, 24+ = the relocated witnesses
             s += " " + std::to_string(rd((const uint32_t*) d->h_strip + i));
     const unsigned long long ac = basalt::kernels::wait_abort_code();
     if (ac != 0ull) s += ", abort " + basalt::kernels::wait_abort_text(ac);
