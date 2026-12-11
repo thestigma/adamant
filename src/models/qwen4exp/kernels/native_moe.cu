@@ -250,7 +250,7 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
         // input (word 31 = a.landed[ring], the :359 device-arrival word mode 2 trusts every
         // layer) decides cpu=true directly if ring_hdr really arrives null.
         if (cseen_site2 && blockIdx.x == 0 && blockIdx.y == 0 && threadIdx.x == 0)
-            *(volatile uint32_t*) (cseen_site2 + 31) = a.landed ? __ldcv(a.landed + ring) : 0xFFFFFFFFu;   // the step-9: word 31 = a.landed[ring]
+            *(volatile uint32_t*) (cseen_site2 + 31) = landed ? __ldcv((const unsigned int*) (landed + ring)) : 0xFFFFFFFFu;   // the step-9: word 31 = the kernel's landed param
         const bool cpu = (landed && __ldcv((const unsigned int*) (landed + ring)) >= ring) ||
                          __ldcv((const unsigned int*) &plan->counts[3]) > 0u ||
                          (hdr && ring_hdr->n_cpu > 0) || (hdr && ring_hdr->ring_counts[3] > 0);
