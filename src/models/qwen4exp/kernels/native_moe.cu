@@ -341,6 +341,13 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
                 __threadfence_system();
             }
             st_release_gpu(cpu_seen, pmark ? ring | 0x40000000u : ring);   // (pmark: waiting for the peers' rows)
+            // the step-9 v67 mirror witness: the SAME value into the PROVEN-LANDING m_strip
+            // word 51 (every strip store lands -- the host dump reads sites 0..50); if
+            // strip[51] shows the mark while the h_cseen dump reads 0, the two MAPPED
+            // allocations (v56's mapped(4) vs the window page) differ in coherence class on
+            // this WDDM driver -- the smoking gun for the cseen=0 paradox
+            if (cseen_site2)
+                *(volatile uint32_t*) (cseen_site2 + 51) = pmark ? ring | 0x40000000u : ring;
             // the step-9 v66 dual-writer A/B: the SAME mark re-raised via the volatile +
             // __threadfence_system idiom (the ecb8036c shape) -- v56 made cpu_seen a MAPPED
             // host page (expert_resources.cpp:138), and across all 65 runs the host's D2H
@@ -382,6 +389,8 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
                     *(volatile uint32_t*) (cseen_site2 + 9) = wv | 0x00900000u;
                 __threadfence_system();
                 st_release_gpu(cpu_seen, ring);
+                if (cseen_site2)   // the step-9 v67 mirror witness (the late gate's bare mark)
+                    *(volatile uint32_t*) (cseen_site2 + 51) = ring;
             }
         }
         // the step-9 E3 completion: mirror the FINAL cseen mark into strip site 2 ONLY on the
