@@ -270,7 +270,8 @@ bool Verifier::WindowRecorder::post(int64_t l) {
             dec_moe_combine(v_.parts_, v_.dm_->m_rows, v_.m_ymiss_, v_.dm_->plan, v_.w_, v_.shared_, v_.bo_, N, K, n, nullptr, nullptr,
                             ring, cs, !v_.dm_->tags, tag_done, v_.dm_->tags ? v_.m_flag_ : nullptr, v_.dm_->cseen,
                             sh_read ? v_.sh_g_ : nullptr, (uint32_t*) v_.dm_->m_strip, v_.dm_->h_ring + (ring - 1),
-                            v_.dm_->landed, g_basalt_graph_stamp);
+                            v_.dm_->landed, g_basalt_graph_stamp,
+                            v_.dm_->tags ? (uint32_t*) v_.dm_->landed_pin : nullptr);   // v98: the Portable page (slot 0)
         } catch (const std::exception& e) { err = "verify combine: " + std::string(e.what()); return false; }
     } else if (n == 1 && l + 1 < v_.le_ && !cvec().covers(l) && dec_hc && K <= 16) {
         // a one-token step: the next layer's first read forms it (flush_comb when that read does not apply it); a

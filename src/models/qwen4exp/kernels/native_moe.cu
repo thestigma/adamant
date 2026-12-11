@@ -152,7 +152,7 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
                                    const volatile uint32_t* cpu_done = nullptr, unsigned* cpu_seen = nullptr,
                                    const float* __restrict__ sh_gate = nullptr, const DmRing* ring_hdr = nullptr,
                                    volatile const unsigned* landed = nullptr,
-                                   unsigned gstamp = 0) {   // the step-9 v95: the instantiate generation   // the step-9 69d8c441 proof: the launcher's own witness (strip[14/15] = non-null) vs the kernel's strip[12] = -1 -- cudaLaunchKernelEx dropped the const unsigned* tail; the non-const-volatile twin class of m_strip/h_ring
+                                   unsigned gstamp = 0, uint32_t* pin_mark = nullptr) {   // the step-9 v95/v98   // the step-9 69d8c441 proof: the launcher's own witness (strip[14/15] = non-null) vs the kernel's strip[12] = -1 -- cudaLaunchKernelEx dropped the const unsigned* tail; the non-const-volatile twin class of m_strip/h_ring
     static_assert(!WAITC || (TAG && !DEP), "the CPU pool's word is waited for inside a plain launch");
     __shared__ int s_kind[16];
     // the next kernel (the hc read) may start its blocks and stage weights while this one waits
@@ -371,6 +371,14 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
             // this WDDM driver -- the smoking gun for the cseen=0 paradox
             if (cseen_site2)
                 *(volatile uint32_t*) (cseen_site2 + 51) = pmark ? ring | 0x40000000u : ring;
+            // the step-9 v98: the SAME mark on the cudaHostAllocPortable landed_pin page
+            // (the third allocation class: v71's cudaMalloc device word, v94's
+            // cudaHostAllocMapped m_strip+64, and this Portable page) -- v96 proved the
+            // volatile+fence :343 store and the :351 m_strip mirror coexist on one page
+            // while word 64 dumps 0; if pin_mark lands where cseen does not, the
+            // Portable-flag allocation is the only surviving coherent host channel
+            if (pin_mark)
+                *(volatile uint32_t*) pin_mark = pmark ? ring | 0x40000000u : ring;
             // the step-9 v66 dual-writer A/B: the SAME mark re-raised via the volatile +
             // __threadfence_system idiom (the ecb8036c shape) -- v56 made cpu_seen a MAPPED
             // host page (expert_resources.cpp:138), and across all 65 runs the host's D2H
@@ -485,7 +493,7 @@ void dec_moe_combine(const float* parts, const float* peer_rows_m, const float* 
                      const volatile uint32_t* peer_done_m, const volatile uint32_t* host_flag_m, uint32_t ring,
                      void* stream, bool dep, const volatile uint32_t* tag_done, const volatile uint32_t* cpu_done,
                      unsigned* cpu_seen, const float* shared_gate, uint32_t* strip, const DmRing* ring_hdr,
-                     volatile const unsigned* landed, unsigned gstamp) {   // the step-9 v95
+                     volatile const unsigned* landed, unsigned gstamp, uint32_t* pin_mark_m) {   // the step-9 v95/v98
     // the step-9 252a8540 proof: strip[12] = -1 (the hdr-null sentinel) -- instrument the
     // LAUNCHER's own view of the two pointers (host writes; the strip[4] class proves they land)
     // to separate "the recorder passed nullptr" from "cudaLaunchKernelEx dropped the tail args".
@@ -527,7 +535,7 @@ void dec_moe_combine(const float* parts, const float* peer_rows_m, const float* 
             // parent check() blames gdn_commit_lazy at capture time (the 503 shape) or at
             // replay (the 500 shape)
             const cudaError_t le = cudaLaunchKernelEx(&cfg, dm_combine4_kernel<10, false, true, true>, strip, parts, peer_rows_m, cpu_rows_m, plan,
-                                      weights, shared, output, n_embd, ki, tag_done, ring, cpu_done, cpu_seen, shared_gate, ring_hdr, landed, gstamp);
+                                      weights, shared, output, n_embd, ki, tag_done, ring, cpu_done, cpu_seen, shared_gate, ring_hdr, landed, gstamp, (uint32_t*) pin_mark_m);
             if (strip) {
                 *(volatile uint32_t*) (strip + 46) = (uint32_t) le;
                 *(volatile uint32_t*) (strip + 47) = (uint32_t) (uintptr_t) landed;
@@ -538,13 +546,13 @@ void dec_moe_combine(const float* parts, const float* peer_rows_m, const float* 
         }
         else if (dep && tag_done != nullptr)
             (void) cudaLaunchKernelEx(&cfg, dm_combine4_kernel<10, true, true>, strip, parts, peer_rows_m, cpu_rows_m, plan, weights,
-                                      shared, output, n_embd, ki, tag_done, ring, none, nseen, shared_gate, ring_hdr, landed, gstamp);
+                                      shared, output, n_embd, ki, tag_done, ring, none, nseen, shared_gate, ring_hdr, landed, gstamp, (uint32_t*) pin_mark_m);
         else if (dep)
             (void) cudaLaunchKernelEx(&cfg, dm_combine4_kernel<10, true>, strip, parts, peer_rows_m, cpu_rows_m, plan, weights,
-                                      shared, output, n_embd, ki, none, 0u, none, nseen, shared_gate, ring_hdr, landed, gstamp);
+                                      shared, output, n_embd, ki, none, 0u, none, nseen, shared_gate, ring_hdr, landed, gstamp, (uint32_t*) pin_mark_m);
         else
             (void) cudaLaunchKernelEx(&cfg, dm_combine4_kernel<10, false>, strip, parts, peer_rows_m, cpu_rows_m, plan, weights,
-                                      shared, output, n_embd, ki, none, 0u, none, nseen, shared_gate, ring_hdr, landed, gstamp);
+                                      shared, output, n_embd, ki, none, 0u, none, nseen, shared_gate, ring_hdr, landed, gstamp, (uint32_t*) pin_mark_m);
         const auto error = cudaGetLastError();
         if (error != cudaSuccess) throw std::runtime_error(cudaGetErrorString(error));
         return;

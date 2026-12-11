@@ -194,6 +194,7 @@ std::string Verifier::dm_note() const {
                 s += ", plan " + std::to_string(slot[0]) + "/" + std::to_string(slot[1]) +
                      "/" + std::to_string(slot[2]) + "/" + std::to_string(slot[3]) +
                      " cseen " + std::to_string(slot[4]) +
+                     " pin " + std::to_string(d->landed_pin != nullptr ? rd((const uint32_t*) d->landed_pin) : 0u) +   // the step-9 v98: the Portable page
                      " vram " + std::to_string(d->vram);
             else
                 s += ", plan-dump-failed";
