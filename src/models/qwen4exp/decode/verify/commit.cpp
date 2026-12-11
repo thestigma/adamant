@@ -160,6 +160,15 @@ bool Verifier::capture_commit(std::string& err) {
         if (graph) cudaGraphDestroy(graph);
         return false;
     }
+    if (ce == cudaSuccess) {   // the step-9 v60: commit-graph dump re-added (see capture.cpp)
+        static const char* const s_dump_dir = getenv("BASALT_GRAPH_DUMP_DIR");   // local static
+        if (s_dump_dir != nullptr) {
+            char dpath[512];
+            snprintf(dpath, sizeof dpath, "%s/commit.dot", s_dump_dir);
+            cudaGraphDebugDotPrint(graph, dpath, cudaGraphDebugDotFlagsVerbose);
+            cudaGetLastError();
+        }
+    }
     if (ce != cudaSuccess || !place_graph(commit_exec_, stale_commit_, graph, 0)) {
         if (graph) cudaGraphDestroy(graph);
         err = std::string("verify: commit capture: ") + cudaGetErrorString(ce);
