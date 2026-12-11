@@ -377,8 +377,16 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
             // volatile+fence :343 store and the :351 m_strip mirror coexist on one page
             // while word 64 dumps 0; if pin_mark lands where cseen does not, the
             // Portable-flag allocation is the only surviving coherent host channel
-            if (pin_mark)
+            if (pin_mark) {
                 *(volatile uint32_t*) pin_mark = pmark ? ring | 0x40000000u : ring;
+                // the step-9 v102: the v66 dual-writer idiom on the ONE word that proves it
+                // lands (v98: 'pin 32' from the single store above; v99b: cseen aliases this
+                // page and the host release lands -- 'pin 4294967295') -- a single volatile
+                // store may sit in the WDDM write-combining buffer until the NEXT store
+                // flushes it; the re-raise (and the :385 __threadfence_system below) force
+                // the posted write across PCIe while the mark is still in flight
+                *(volatile uint32_t*) pin_mark = pmark ? ring | 0x40000000u : ring;
+            }
             // the step-9 v66 dual-writer A/B: the SAME mark re-raised via the volatile +
             // __threadfence_system idiom (the ecb8036c shape) -- v56 made cpu_seen a MAPPED
             // host page (expert_resources.cpp:138), and across all 65 runs the host's D2H
