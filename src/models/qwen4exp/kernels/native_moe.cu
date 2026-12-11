@@ -277,12 +277,12 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
             }
             if (cseen_site2)
                 *(volatile uint32_t*) (cseen_site2 + 10) =
-                    (landed ? __ldcv(landed + ring) : 0xFFFFFFFFu) | 0x00A00000u;   // the step-9:
+                    (landed ? __ldcv((const unsigned*) (landed + ring)) : 0xFFFFFFFFu) | 0x00A00000u;   // the step-9:
             // the 4th gate input -- mode 1's st.release.gpu landed[ring] word (the :359
             // engine-proven device-arrival channel; the entry read at :196 already uses it).
             if (!cpu && (__ldcv((const unsigned int*) &plan->counts[3]) > 0u ||
                          (hdr && ring_hdr->n_cpu > 0) || (hdr && ring_hdr->ring_counts[3] > 0) ||
-                         (landed && __ldcv(landed + ring) >= ring))) {
+                         (landed && __ldcv((const unsigned*) (landed + ring)) >= ring))) {
                 st_release_gpu(cpu_seen, ring | 0x80000000u);
                 if (cseen_site2)
                     *(volatile uint32_t*) (cseen_site2 + 16) = ring | 0x01000000u;   // witness: late gate
