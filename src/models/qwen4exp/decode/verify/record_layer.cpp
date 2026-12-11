@@ -226,9 +226,14 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
                      // and the run()-tail join (record.cpp -- guarding THAT produced the
                      // 10:13/10:18 v22/v24 'unjoined work' 503s when the flag write sat
                      // after the wait it was supposed to skip)
-        lz_open = false;   // v40: the :104 store is removed (v39), so this site's guard
-                           // reads the never-stored member -- inert; the closing brace was
-                           // lost in the v38 edit (the 11:07 C1075)
+        // the step-9 v45: the wait is skipped ONLY on the plain-PDL retry pass (v_.pdl_rec_
+        // false) -- the PDL capture pass stays byte-identical to the 09:15 green shape (the
+        // v1-v44 'T=1 unjoined work' class is a PDL-pass artifact of the skip), and the
+        // plain graph (the one that actually replays wedged windows) drops the cycle's
+        // back-edge: combine(33) <- ... <- commit_finish <- lz_join_ <- commit(33) <-
+        // cseen(33) <- combine(33)
+        if (!v_.pdl_rec_) { cudaStreamWaitEvent(cs, v_.lz_join_, 0); }
+        lz_open = false;
     }
     float* xm = v_.mixed_;
     try {
