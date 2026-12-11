@@ -243,10 +243,10 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
         // step-9: cseen_site2 IS the strip base in this scope (the :198 site-2 idiom)
             *(volatile uint32_t*) (cseen_site2 + 28) = (uint32_t) plan->counts[3] | 0x01C00000u;
             *(volatile uint32_t*) (cseen_site2 + 29) = (uint32_t) plan->counts[2] | 0x01D00000u;
-            *(volatile uint32_t*) (cseen_site2 + 30) = (landed ? __ldcv((const unsigned*) (landed + ring)) : 0xFFFFFFFFu) | 0x01E00000u;
+            *(volatile uint32_t*) (cseen_site2 + 30) = (landed ? __ldcv((const unsigned int*) (landed + ring)) : 0xFFFFFFFFu) | 0x01E00000u;
             *(volatile uint32_t*) (cseen_site2 + 31) = ring | 0x01F00000u;
         }
-        const bool cpu = (landed && __ldcv((const unsigned*) (landed + ring)) >= ring) ||
+        const bool cpu = (landed && __ldcv((const unsigned int*) (landed + ring)) >= ring) ||
                          __ldcv((const unsigned int*) &plan->counts[3]) > 0u ||
                          (hdr && ring_hdr->n_cpu > 0) || (hdr && ring_hdr->ring_counts[3] > 0);
         pmark = !cpu && (__ldcv((const unsigned int*) &plan->counts[2]) > 0u ||
@@ -294,12 +294,12 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
             }
             if (cseen_site2)
                 *(volatile uint32_t*) (cseen_site2 + 10) =
-                    (landed ? __ldcv((const unsigned*) (landed + ring)) : 0xFFFFFFFFu) | 0x00A00000u;   // the step-9:
+                    (landed ? __ldcv((const unsigned int*) (landed + ring)) : 0xFFFFFFFFu) | 0x00A00000u;   // the step-9:
             // the 4th gate input -- mode 1's st.release.gpu landed[ring] word (the :359
             // engine-proven device-arrival channel; the entry read at :196 already uses it).
             if (!cpu && (__ldcv((const unsigned int*) &plan->counts[3]) > 0u ||
                          (hdr && ring_hdr->n_cpu > 0) || (hdr && ring_hdr->ring_counts[3] > 0) ||
-                         (landed && __ldcv((const unsigned*) (landed + ring)) >= ring))) {
+                         (landed && __ldcv((const unsigned int*) (landed + ring)) >= ring))) {
                 st_release_gpu(cpu_seen, ring | 0x80000000u);
                 if (cseen_site2)
                     *(volatile uint32_t*) (cseen_site2 + 32) = ring | 0x02000000u;   // witness: late gate
