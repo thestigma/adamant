@@ -36,10 +36,6 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
 
 bool Verifier::WindowRecorder::run() {
     using namespace basalt::kernels;
-    // the step-9 v23: the fork flag is a per-capture LOCAL (no member store anywhere -- the
-    // v1-v22 'T=1 unjoined work' survived every guard placement but not a member write from
-    // inside the captured region; record_layer.cpp:216 sets it via v_.s_lz_forked_)
-    bool lz_forked_run = false;
     if (!inputs()) return false;
     fuse_head_gr = (v_.le_ == g.n_layers) && (v_.head_ != nullptr && v_.head_->loaded()) &&
                               !cvec().covers(g.n_layers - 1);
@@ -53,7 +49,7 @@ bool Verifier::WindowRecorder::run() {
     // above the post() ev_join_[l] join, which closes the commit edge instead). T=1 never
     // opens lz_open, so this skip cannot produce the v1-v21 'T=1 unjoined work' -- if that
     // signature survives even THIS shape, the suspect is the member field, not any wait.
-    if (lz_open && !lz_forked_run) cudaStreamWaitEvent(cs, v_.lz_join_, 0);
+    if (lz_open) cudaStreamWaitEvent(cs, v_.lz_join_, 0);   // v26: EXACT pre-cut run()-tail join
     if (v_.le_ < g.n_layers) {   // a layer split's earlier stage: hand the residual on, no head
         float* hout = v_.hand_out_;
         copy_from_mapped(hout, v_.R_, (int64_t) T * HC * N, cs);

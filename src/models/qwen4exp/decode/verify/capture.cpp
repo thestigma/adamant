@@ -61,7 +61,15 @@ bool Verifier::capture(int T, std::string& err) {
         // The caller loops retry_plain instead, after the parent's graph is destroyed.
         return false;
     };
+    // the step-9 v27: a transient cudaGraphUpload -39 (the 07:24 run's 'upload no error'
+    // shows it can fire even on the green exe) leaves a STICKY error on cs_ that poisons the
+    // NEXT BeginCapture -> 'verify: begin capture failed' -> retry_plain('') -> the empty-
+    // reason recursion; the v1-v26 'T=1 unjoined work' all predate any lazy activity because
+    // THIS is the first failure, not the last. Clear sticky state on both sides of the
+    // capture sequence (the pre-cut 09:15 run tolerated the loop only by luck of timing)
+    (void) cudaGetLastError();
     if (cudaStreamBeginCapture(cs_, cudaStreamCaptureModeThreadLocal) != cudaSuccess) {
+        (void) cudaGetLastError();
         err = "verify: begin capture failed";
         return false;
     }
@@ -103,6 +111,10 @@ bool Verifier::capture(int T, std::string& err) {
     }
     const cudaError_t ue = cudaGraphUpload(exec_t, cs_);
     const cudaError_t us = cudaStreamSynchronize(cs_);
+    (void) cudaGetLastError();   // v27: absorb a sticky upload/sync error before the next
+                                  // window's BeginCapture (the empty-reason retry loop's
+                                  // upstream source; 'sync no error' in the 10:28 log means
+                                  // the poison is the upload's sticky state itself)
     if (updated) return true;   // (a graph pointed at another session: no new capture to report)
     if (pdl_try)
         basalt::log::info("basalt verify", "captured the %d-token window (upload %s, sync %s), %ld programmatic "
