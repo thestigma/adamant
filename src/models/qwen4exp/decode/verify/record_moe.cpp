@@ -243,7 +243,14 @@ bool Verifier::WindowRecorder::post(int64_t l) {
         // cycle, yet the :238 guard only covers the ev_join_ wait; with v80's live :216
         // skip the ring fork (ev_ring_join_ recorded on ring_hi_ at record_layer.cpp:446,
         // ringJ=- in every L1 matrix) stays the surviving cs_ anchor ahead of combine(33)
-        if (ring_fork) cudaStreamWaitEvent(cs, v_.ev_ring_join_, 0);   // v83: pre-cut (v81/v82 proved ev_ring_join_'s cs_ wait is a MANDATORY EndCapture join)
+        // the step-9 v91: the :240 ring-launch wait guarded with the VERIFIED-LIVE flag
+        // on the v83 join-legal shape (v72b's pre-cut :216 + the live-guarded :54 tail) --
+        // v81/v82's 'unjoined work' ran with :216 SKIPPED (the mid-window cut); the
+        // :54-tail-skip line (v46/v49/v72b/v83/v90) is the only capture-legal back-edge
+        // cut, so the ring fork's own cs_ anchor (record_layer.cpp:446 records
+        // ev_ring_join_ on ring_hi_; ringJ=- in every L1 matrix) drops for the forking
+        // window while :216 keeps lz_join_ joined for EndCapture
+        if (ring_fork && !v_.lz_forked_) cudaStreamWaitEvent(cs, v_.ev_ring_join_, 0);   // the ring's launch
     }
     if (dm) {
         // the combine polls the peers' rows themselves (with further peers always: the wait counts one done word);
