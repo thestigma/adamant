@@ -204,14 +204,28 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
         // the step-9 root-cause fix: gate on the MAPPED ring header's counts mirror (host-visible,
         // written by mode 1 before the doorbell's last block fences h_seq_) instead of the
         // device-only DmPlan the mode-2 route can outrank by ~3 ms at the all-CPU boundary.
-        // the step-9 801462be proof: the mapped header's n_cpu field ALWAYS lands (the host dump
-        // reads h_ring[32].n_cpu = 80 from the same tid == 0 store group, written BEFORE
-        // ids/kind/ring_counts) -- while ring_counts[3] (the mirror's LAST word) demonstrably does
-        // not reach the combine's read. Gate on the proven field: n_cpu for the CPU tier, and
-        // keep the device plan's counts[2] for the peer tier (pmark's 33|0x40000000 mark proves
-        // THAT word is fresh when it fires).
-        const bool cpu = ring_hdr != nullptr ? ring_hdr->n_cpu > 0 : plan->counts[3] > 0;
-        pmark = !cpu && (ring_hdr != nullptr ? ring_hdr->n_peer > 0 : plan->counts[2] > 0);
+        // the step-9 4dcc6b34 proof: the host dump reads h_ring[32].n_cpu = 80 while the combine's
+        // FIRST read gets 0 (strip[2] = 32 bare, strip[8] = 0) -- and strip[9] = 33 proves a
+        // __ldcg poll of the same-class mapped word DOES land within the bound. Retry the gate
+        // (bounded 5 s, self-named kWaitLazyTier arm): the host is demonstrably AHEAD (strip[4] =
+        // ring 35 while the commit dies at 33), so this loop cannot deadlock -- it just waits for
+        // the store to propagate to the GPU's sysmem view.
+        const bool hdr = ring_hdr != nullptr;
+        unsigned int ncpu = hdr ? __ldcg((const unsigned int*) &ring_hdr->n_cpu) : (unsigned) plan->counts[3];
+        unsigned long long tn0 = 0;
+        asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(tn0));
+        if (hdr && ncpu == 0u) {
+            for (unsigned i = 0; i < 20000u; ++i) {   // ~5 s max at 256 ns
+                __nanosleep(256);
+                ncpu = __ldcg((const unsigned int*) &ring_hdr->n_cpu);
+                if (ncpu > 0u) break;
+                unsigned long long tn;
+                asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(tn));
+                if (tn - tn0 > 5000000000ull) break;
+            }
+        }
+        const bool cpu = ncpu > 0u;
+        pmark = !cpu && (hdr ? ring_hdr->n_peer > 0 : plan->counts[2] > 0);
         // the step-9 a90fc15d proof: mode 1's :98-101 counts[0]/[2] stores land (strip[1] = 40 groups,
         // pmark = 33|0x40000000 needs counts[2] = 1) while counts[3] = s_ncpu stays 0 at the combine's
         // read -- and the :64 a.plan->counts[3] write is the SIDE stream's separate DmPlan (the ring
