@@ -195,7 +195,9 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
     if constexpr (DEP) pdl_wait();
     bool pmark = false;
     if constexpr (WAITC) {
-        if (blockIdx.x == 0 && blockIdx.y == 0 && threadIdx.x == 0 && cseen_site2) {   // the step-9 strip site 2
+        if (blockIdx.x == 0 && blockIdx.y == 0 && threadIdx.x == 0 && cseen_site2 &&
+            *(const volatile uint32_t*) (cseen_site2 + 2) == 0u) {   // the step-9 strip site 2
+            // STICKY: the FIRST ring's entry marks it (later rings clobbered the 32|site4 word)
             *(volatile uint32_t*) (cseen_site2 + 2) = ring | 0x00040000u;
             __threadfence_system();
         }
@@ -240,11 +242,15 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
         // late point -- instrument the ENTRY gate inputs (words 18-21) to name which channel
         // reads 0 when the entry decides cpu=false (the same __ldcv class, at the earlier time).
         if (cseen_site2 && blockIdx.x == 0 && blockIdx.y == 0 && threadIdx.x == 0) {   // the
-        // step-9: cseen_site2 IS the strip base in this scope (the :198 site-2 idiom)
-            *(volatile uint32_t*) (cseen_site2 + 28) = (uint32_t) plan->counts[3] | 0x01C00000u;
-            *(volatile uint32_t*) (cseen_site2 + 29) = (uint32_t) plan->counts[2] | 0x01D00000u;
-            *(volatile uint32_t*) (cseen_site2 + 30) = (landed ? __ldcv((const unsigned int*) (landed + ring)) : 0xFFFFFFFFu) | 0x01E00000u;
-            *(volatile uint32_t*) (cseen_site2 + 31) = ring | 0x01F00000u;
+        // step-9: cseen_site2 IS the strip base in this scope (the :198 site-2 idiom). STICKY:
+        // only the FIRST ring's kernel writes (5536b98c: strip[2] = 32|site4 vs strip[33] =
+        // cpu TRUE cannot coexist -- the next ring's combine clobbered the witnesses).
+            if (*(const volatile uint32_t*) (cseen_site2 + 31) == 0u) {
+                *(volatile uint32_t*) (cseen_site2 + 28) = (uint32_t) plan->counts[3] | 0x01C00000u;
+                *(volatile uint32_t*) (cseen_site2 + 29) = (uint32_t) plan->counts[2] | 0x01D00000u;
+                *(volatile uint32_t*) (cseen_site2 + 30) = (landed ? __ldcv((const unsigned int*) (landed + ring)) : 0xFFFFFFFFu) | 0x01E00000u;
+                *(volatile uint32_t*) (cseen_site2 + 31) = ring | 0x01F00000u;
+            }
         }
         // the step-9 7a4e9d04 round: strip[26/27] non-null vs strip[12] = -1 -- the 5th gate
         // input (word 31 = a.landed[ring], the :359 device-arrival word mode 2 trusts every
@@ -259,7 +265,8 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
         // the step-9 7c6d5143 proof: the word-30 witness uses the IDENTICAL __ldcv expression
         // as the gate and lands 32 -- yet strip[2] = 32|site4 says cpu = false. Witness the
         // booleans themselves (words 33/34).
-        if (cseen_site2 && blockIdx.x == 0 && blockIdx.y == 0 && threadIdx.x == 0) {
+        if (cseen_site2 && blockIdx.x == 0 && blockIdx.y == 0 && threadIdx.x == 0 &&
+            *(const volatile uint32_t*) (cseen_site2 + 34) == 0u) {   // the step-9: STICKY
             *(volatile uint32_t*) (cseen_site2 + 33) = (cpu ? 1u : 0u) | 0x02100000u;
             *(volatile uint32_t*) (cseen_site2 + 34) = (pmark ? 1u : 0u) | 0x02200000u;
         }
