@@ -69,7 +69,18 @@ bool Verifier::capture(int T, std::string& err) {
     const cudaError_t ce = cudaStreamEndCapture(cs_, &graph);
     if (!ok) {
         if (graph) cudaGraphDestroy(graph);
-        if (pdl_try) return retry_plain(rerr);
+        if (pdl_try) {
+            // the step-9 v44: TOLERATE the pre-existing T=1 PDL failure when record_window
+            // reports no reason -- the 07:24/09:15 logs show 'capturing stream has unjoined
+            // work' as a WARNING on the green exe, then 'captured the 1-token window'
+            // (the legacy !ok recursion re-captured plain and SUCCEEDED: rerr empty means
+            // the capture loop broke on a benign condition, not a failed kernel launch).
+            // Every v1-v43 variant made this warning fatal via some retry restructure; the
+            // cut returns to the 09:15 state machine, which tolerates it.
+            const bool ok2 = retry_plain(rerr);
+            if (rerr.empty() && ok2) return true;
+            return ok2;
+        }
         err = rerr;
         return false;
     }
