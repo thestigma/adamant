@@ -313,7 +313,12 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
     cudaDeviceGetStreamPriorityRange(&cs_least, &cs_greatest);
     const int cs_prio = main_high_ ? cs_greatest : 0;
     if (cudaStreamCreateWithPriority(&cs_, cudaStreamNonBlocking, cs_prio) != cudaSuccess ||
-        cudaStreamCreateWithFlags(&sh_cs_, cudaStreamNonBlocking) != cudaSuccess) {
+        // the step-9 v57: the shared-expert chain's low-priority lane is the last untested
+        // scheduler suspect for the starved ev_join_[32] fork (the L1 matrix shows join[32]
+        // recorded but the chain's upstream edges never completing while sh2=r): give
+        // sh_cs_ the GREATEST priority so its kernels cannot queue behind the main cs_
+        // tail's low-priority side branches (lz_s_/ring_hi_ run at -5)
+        cudaStreamCreateWithPriority(&sh_cs_, cudaStreamNonBlocking, cs_greatest) != cudaSuccess) {
         err = "verify: stream create failed";
         return false;
     }
