@@ -204,8 +204,14 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
         // the step-9 root-cause fix: gate on the MAPPED ring header's counts mirror (host-visible,
         // written by mode 1 before the doorbell's last block fences h_seq_) instead of the
         // device-only DmPlan the mode-2 route can outrank by ~3 ms at the all-CPU boundary.
-        const bool cpu = ring_hdr != nullptr ? ring_hdr->ring_counts[3] > 0 : plan->counts[3] > 0;
-        pmark = !cpu && (ring_hdr != nullptr ? ring_hdr->ring_counts[2] > 0 : plan->counts[2] > 0);
+        // the step-9 801462be proof: the mapped header's n_cpu field ALWAYS lands (the host dump
+        // reads h_ring[32].n_cpu = 80 from the same tid == 0 store group, written BEFORE
+        // ids/kind/ring_counts) -- while ring_counts[3] (the mirror's LAST word) demonstrably does
+        // not reach the combine's read. Gate on the proven field: n_cpu for the CPU tier, and
+        // keep the device plan's counts[2] for the peer tier (pmark's 33|0x40000000 mark proves
+        // THAT word is fresh when it fires).
+        const bool cpu = ring_hdr != nullptr ? ring_hdr->n_cpu > 0 : plan->counts[3] > 0;
+        pmark = !cpu && (ring_hdr != nullptr ? ring_hdr->n_peer > 0 : plan->counts[2] > 0);
         // the step-9 a90fc15d proof: mode 1's :98-101 counts[0]/[2] stores land (strip[1] = 40 groups,
         // pmark = 33|0x40000000 needs counts[2] = 1) while counts[3] = s_ncpu stays 0 at the combine's
         // read -- and the :64 a.plan->counts[3] write is the SIDE stream's separate DmPlan (the ring
@@ -213,11 +219,9 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
         // fresh (mode 2's last-block fence ordered it before h_seq_), so the !cpu arm polls the
         // header's n_cpu as the second pass condition -- the deterministic gate the pub_ctr[3] arm
         // could not deliver (the ring_counts mirror store never lands in this codegen shape).
-        const bool cpu_hdr = ring_hdr != nullptr && ring_hdr->n_cpu > 0;
+        // (the cpu gate above already reads ring_hdr->n_cpu -- the late-discovery fallback arm is gone)
         if (blockIdx.x == 0 && blockIdx.y == 0 && threadIdx.x == 0) {
-            if (cpu || (pmark && cpu_hdr)) {   // the late-discovered CPU tier: mark the pool wait anyway
-                if (!cpu && cseen_site2)       // (the pmark 0x40000000 store below is superseded)
-                    *(volatile uint32_t*) (cseen_site2 + 10) = ring | 0x00A00000u;
+            if (cpu) {
                 st_release_gpu(cpu_seen, ring | 0x80000000u);   // waiting for the pool
                 if (cseen_site2)   // the step-9 E3 discriminator: marked, about to poll the pool's word
                     *(volatile uint32_t*) (cseen_site2 + 8) = ring | 0x00800000u;
@@ -229,10 +233,7 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
                 // the step-9 E7 leg 2 (Qwen4Max 7): __ldcg is a .global L1-bypass hint for DEVICE
                 // memory -- cpu_done is a MAPPED HOST word (m_flag_ = h_flag_), where every other
                 // engine site uses a plain volatile load. A/B: back to the proven sysmem idiom.
-                while ((wv = *(const volatile uint32_t*) cpu_done) < ring) {
-                    if (cpu_hdr && *(const volatile uint32_t*) &ring_hdr->n_cpu > 0) { wv = ring; break; }   // the header's n_cpu gate
-                    __nanosleep(64);
-                }
+                while ((wv = *(const volatile uint32_t*) cpu_done) < ring) __nanosleep(64);
                 if (cseen_site2)   // the step-9 E3 discriminator: the poll passed, carrying the observed word
                     *(volatile uint32_t*) (cseen_site2 + 9) = wv | 0x00900000u;
                 __threadfence_system();
