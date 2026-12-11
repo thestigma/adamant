@@ -430,6 +430,15 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
                                                                   uint32_t stop_value, GdnLazyPf pf, uint32_t* strip) {
     const int per_state = a.h_v * (S / 32), per_layer = per_state + conv_blocks, total = commit_total(a, conv_blocks);
     const int must = per_layer * must_layers;
+    // the step-9 v97: the claim loop's must ceiling -- v96 proved every cseen store/read
+    // class, both pages, the release path (v90: 53/54/55) and the graph identity (v95:
+    // 24==52==61) cannot make the mark visible, and v85's strip[57]=1 names the 60 s
+    // timeout; the :467 'more = c < must || stop != stop_value' arm keeps the commit
+    // claiming while the mark stays stale -- strip[62]=must (the item count the loop owes
+    // before the stop poll matters) vs the abort's block 33 names whether the timeout hits
+    // INSIDE the must range (the lazy commit dies on must, not on cseen)
+    if (strip)
+        *(volatile uint32_t*) (strip + 62) = 0x03E00000u | (uint32_t) must;
     uint32_t* const claim = ctl->w + (size_t) kCtlWords * 10;
     __shared__ int s_i;
     const bool lead = threadIdx.x == 0 && threadIdx.y == 0;
