@@ -230,7 +230,14 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
         // :101 counts[3] = s_ncpu store reads 0. The last untested read class on that struct:
         // __ldcv (.cv = the :154 L2-refresh idiom the engine uses for its own mapped rows).
         // The header fallbacks stay (the host dump proves n_cpu/ring_counts[2] land there too).
-        const bool cpu = __ldcv((const unsigned int*) &plan->counts[3]) > 0u ||
+        // the step-9 0e09a4cd proof: strip[10] = 0x00A00020 -- mode 1's landed[ring] device word
+        // (the :359 engine-trusted arrival channel) is FRESH at the late point, while every
+        // mapped-header path (hdr itself: strip[12] = -1 despite the non-null strip[14/15]
+        // witness -- cudaLaunchKernelEx drops the tail args on this codegen) and the side-stream
+        // plan->counts[3] (:101, the ring path's separate DmPlan) trail. landed[ring] >= ring
+        // becomes the PRIMARY cpu gate; the pmark arm keeps counts[2] (proven to land).
+        const bool cpu = (landed && __ldcv((const unsigned*) (landed + ring)) >= ring) ||
+                         __ldcv((const unsigned int*) &plan->counts[3]) > 0u ||
                          (hdr && ring_hdr->n_cpu > 0) || (hdr && ring_hdr->ring_counts[3] > 0);
         pmark = !cpu && (__ldcv((const unsigned int*) &plan->counts[2]) > 0u ||
                          (hdr && ring_hdr->n_peer > 0) || (hdr && ring_hdr->ring_counts[2] > 0));
