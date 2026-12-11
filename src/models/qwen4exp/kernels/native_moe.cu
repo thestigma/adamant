@@ -239,11 +239,12 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
         // the step-9 dbdb1518 round: the strip[10] = 32 word proves landed[ring] is FRESH at the
         // late point -- instrument the ENTRY gate inputs (words 18-21) to name which channel
         // reads 0 when the entry decides cpu=false (the same __ldcv class, at the earlier time).
-        if (strip && blockIdx.x == 0 && blockIdx.y == 0 && threadIdx.x == 0) {
-            *(volatile uint32_t*) (strip + 18) = (uint32_t) plan->counts[3] | 0x01200000u;
-            *(volatile uint32_t*) (strip + 19) = (uint32_t) plan->counts[2] | 0x01300000u;
-            *(volatile uint32_t*) (strip + 20) = (landed ? __ldcv((const unsigned*) (landed + ring)) : 0xFFFFFFFFu) | 0x01400000u;
-            *(volatile uint32_t*) (strip + 21) = ring | 0x01500000u;
+        if (cseen_site2 && blockIdx.x == 0 && blockIdx.y == 0 && threadIdx.x == 0) {   // the
+        // step-9: cseen_site2 IS the strip base in this scope (the :198 site-2 idiom)
+            *(volatile uint32_t*) (cseen_site2 + 18) = (uint32_t) plan->counts[3] | 0x01200000u;
+            *(volatile uint32_t*) (cseen_site2 + 19) = (uint32_t) plan->counts[2] | 0x01300000u;
+            *(volatile uint32_t*) (cseen_site2 + 20) = (landed ? __ldcv((const unsigned*) (landed + ring)) : 0xFFFFFFFFu) | 0x01400000u;
+            *(volatile uint32_t*) (cseen_site2 + 21) = ring | 0x01500000u;
         }
         const bool cpu = (landed && __ldcv((const unsigned*) (landed + ring)) >= ring) ||
                          __ldcv((const unsigned int*) &plan->counts[3]) > 0u ||
