@@ -357,6 +357,13 @@ void dec_moe_combine(const float* parts, const float* peer_rows_m, const float* 
                      void* stream, bool dep, const volatile uint32_t* tag_done, const volatile uint32_t* cpu_done,
                      unsigned* cpu_seen, const float* shared_gate, uint32_t* strip, const DmRing* ring_hdr,
                      const unsigned* landed) {
+    // the step-9 252a8540 proof: strip[12] = -1 (the hdr-null sentinel) -- instrument the
+    // LAUNCHER's own view of the two pointers (host writes; the strip[4] class proves they land)
+    // to separate "the recorder passed nullptr" from "cudaLaunchKernelEx dropped the tail args".
+    if (strip) {
+        *(volatile uint32_t*) (strip + 14) = (uint32_t) (uintptr_t) ring_hdr;   // low 32 bits
+        *(volatile uint32_t*) (strip + 15) = (uint32_t) ((uintptr_t) ring_hdr >> 32);
+    }
     if (!stream || n_embd <= 0 || k < 1 || k > 15 || n_tok < 1 ||
         (cpu_done != nullptr && (dep || tag_done == nullptr || cpu_seen == nullptr)))
         throw std::invalid_argument("dec_moe_combine requires a stream, width, 1..15 experts, tokens");
