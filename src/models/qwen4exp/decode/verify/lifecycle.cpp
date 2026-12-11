@@ -99,7 +99,19 @@ Verifier::~Verifier() {
         if (e) cudaEventDestroy(e);
     if (ev_ring_) cudaEventDestroy(ev_ring_);
     if (ev_ring_join_) cudaEventDestroy(ev_ring_join_);
-    if (commit_done_) cudaEventDestroy(commit_done_);
+    if (commit_done_) { cudaEventDestroy(commit_done_); commit_done_ = nullptr; }
+    // the step-9 v112: the dangling-handle reset -- the ONLY cudaEventQuery site without a
+    // same-call null guard is execution.cpp:481 ('commit_pending_ && cudaEventQuery(
+    // commit_done_)'): ~Verifier (:37) synchronizes cm_/lz_s_ WITHOUT draining the commit
+    // (commit_pending_ stays true unless wait_commit :330 ran first), :102 then destroys
+    // the handle leaving it non-null, and a later wait_commit (:95) or run_end (:481)
+    // queries the FREED handle -> cudaErrorInvalidValue. This is the memcheck killer:
+    // today's v110 run died at the 5th such hit (16:51, BENCH-MEMCHECK-EXIT=1, pre-load,
+    // 'Program hit cudaErrorInvalidValue ... cudaEventQuery') -- and a dead handle on
+    // :95's cudaStreamWaitEvent silently drops the commit ordering edge, the #1 IMA
+    // suspect for the mtp-prefill tail (class 3, GLM round-6 §4 link).
+    commit_pending_ = false;   // the pending flag must die with the handle (wait_commit
+                               // :330 already clears before sync; the dtor path did not)
     if (ev_fork_) cudaEventDestroy(ev_fork_);
     if (ev_rg_) cudaEventDestroy(ev_rg_);
     for (cudaEvent_t e : ev_join_) if (e) cudaEventDestroy(e);   // the step-9 4-hardening
