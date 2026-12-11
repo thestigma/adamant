@@ -212,8 +212,7 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
         // ring 35 while the commit dies at 33), so this loop cannot deadlock -- it just waits for
         // the store to propagate to the GPU's sysmem view.
         const bool hdr = ring_hdr != nullptr;
-        uint32_t wv = 0u;   // the step-9: hoisted for the late-gate arm's poll mirror
-        uint32_t wv = 0u;   // the step-9: hoisted for the poll mirrors below
+        uint32_t wv = 0u;   // the step-9: hoisted for the poll mirrors (entry + late-gate arms)
         // the step-9 gate (the landed channel): mode 1's :112 st.release.gpu publishes s_ncpu
         // into landed[ring] -- DEVICE memory, the same per-ring array mode 2's :359
         // dm_ld_acquire spin waits on every layer (the engine's proven host-of-truth device
