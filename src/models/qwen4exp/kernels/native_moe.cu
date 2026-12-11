@@ -266,6 +266,15 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
             // counts[3] publication is NOT covered. The strip[9] = 33 read proves the word IS
             // visible by the time the cpu_done poll completes -- re-check the gate after the
             // marks and take the pool-wait path late (0x80000000, poll, bare).
+            // the step-9 6008e8f6 proof: the late arm never fires -- instrument the EXACT gate
+            // inputs (words 11/12/13: counts[3], n_cpu, ring_counts[3]) so one run says which
+            // channel is 0 at the late-check point (the host dump reads n_cpu = 80 from the same
+            // page, so hdr != nullptr is implied by the dump's h_ring mirror being valid).
+            if (cseen_site2) {
+                *(volatile uint32_t*) (cseen_site2 + 11) = (uint32_t) plan->counts[3] | 0x00B00000u;
+                *(volatile uint32_t*) (cseen_site2 + 12) = (uint32_t) (hdr ? ring_hdr->n_cpu : -1) | 0x00C00000u;
+                *(volatile uint32_t*) (cseen_site2 + 13) = (uint32_t) (hdr ? ring_hdr->ring_counts[3] : -1) | 0x00D00000u;
+            }
             if (!cpu && (__ldcv((const unsigned int*) &plan->counts[3]) > 0u ||
                          (hdr && ring_hdr->n_cpu > 0) || (hdr && ring_hdr->ring_counts[3] > 0))) {
                 st_release_gpu(cpu_seen, ring | 0x80000000u);
