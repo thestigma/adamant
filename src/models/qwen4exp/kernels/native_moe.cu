@@ -294,7 +294,7 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
         v_pm = v_pm || (hdr && ring_hdr->ring_counts[2] > 0);
         pmark = !cpu && v_pm;
         if (cseen_site2 && blockIdx.x == 0 && blockIdx.y == 0 && threadIdx.x == 0 &&
-            ld_acquire_gpu((const unsigned int*) (cseen_site2 + 38)) == 0u   // the step-9 9470523d: the :359 acquire class on the guard's own read (counts[3] = 1 at word 40 with cpu = false at word 38 -- the guard read itself is the suspect)) {
+            ld_acquire_gpu((const unsigned int*) (cseen_site2 + 38)) == 0u) {   // the step-9 9470523d: the :359 acquire class on the guard's own read (counts[3] = 1 at word 40 with cpu = false at word 38 -- the guard read itself is the suspect)
             __stcg(cseen_site2 + 38, (cpu ? 1u : 0u) | 0x02600000u);   // the step-9: the volatile-evaluated bool
             __stcg(cseen_site2 + 39, ring | 0x02700000u);              // the gate's OWN ring value
             __stcg(cseen_site2 + 40, (uint32_t) plan->counts[3] | 0x02800000u);   // the gate's counts[3] re-read
