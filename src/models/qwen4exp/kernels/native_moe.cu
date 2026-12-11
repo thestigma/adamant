@@ -211,13 +211,23 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
         // ring 35 while the commit dies at 33), so this loop cannot deadlock -- it just waits for
         // the store to propagate to the GPU's sysmem view.
         const bool hdr = ring_hdr != nullptr;
-        unsigned int ncpu = hdr ? __ldcg((const unsigned int*) &ring_hdr->n_cpu) : (unsigned) plan->counts[3];
+        // the step-9 24cc8620 proof: strip[2] = 32|0x40000 (pmark) means the plan->counts[3] read at
+        // entry was ALREADY 0 -- the :64 a.plan->counts[3] write rides the SIDE stream (a.ring) and
+        // trails the combine's cs_ launch; the mapped header's n_cpu is the field mode 1's main-path
+        // block writes (the host dump proves it lands). Check the header FIRST, then the device plan.
+        unsigned int ncpu = hdr ? __ldcg((const unsigned int*) &ring_hdr->n_cpu) : 0u;
+        if (ncpu == 0u && !hdr) ncpu = (unsigned) plan->counts[3];
         unsigned long long tn0 = 0;
         asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(tn0));
         if (hdr && ncpu == 0u) {
             for (unsigned i = 0; i < 20000u; ++i) {   // ~5 s max at 256 ns
                 __nanosleep(256);
-                ncpu = __ldcg((const unsigned int*) &ring_hdr->n_cpu);
+                // the step-9 E7 final form: __ldcg through a NON-volatile pointer -- the exact
+                // x_m idiom (dec_moe_kernels.cuh:123 a.x_m plain float* written by mode 1, read
+                // by mode 2 via __ldcg). The volatile-qualified cast forced a strong .cv load on
+                // the mapped sysmem (the one combination Qwen4Max 7 flagged as untested -- and
+                // the only remaining difference from the proven path).
+                ncpu = __ldcg((const unsigned int*) (const void*) &ring_hdr->n_cpu);
                 if (ncpu > 0u) break;
                 unsigned long long tn;
                 asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(tn));
@@ -225,7 +235,7 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
             }
         }
         const bool cpu = ncpu > 0u;
-        pmark = !cpu && (hdr ? ring_hdr->n_peer > 0 : plan->counts[2] > 0);
+        pmark = !cpu && (hdr ? __ldcg((const unsigned int*) &ring_hdr->n_peer) > 0u : plan->counts[2] > 0);
         // the step-9 a90fc15d proof: mode 1's :98-101 counts[0]/[2] stores land (strip[1] = 40 groups,
         // pmark = 33|0x40000000 needs counts[2] = 1) while counts[3] = s_ncpu stays 0 at the combine's
         // read -- and the :64 a.plan->counts[3] write is the SIDE stream's separate DmPlan (the ring
