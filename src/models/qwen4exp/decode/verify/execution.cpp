@@ -304,8 +304,8 @@ int Verifier::serve_poll(PoolMultiFn pool, void* user, std::string& err) {
                 // only the ring-33 lead thread reaches the raise, so the host's sticky
                 // word may never land for this gate; strip[53/54/55] then name
                 // release_gpu_waits' own path on the 500 line for the first time
-                if (h_strip_ != nullptr)
-                    *(volatile uint32_t*) (h_strip_ + 56) = 0x03800000u | 1u;
+                if (dm_ != nullptr && dm_->h_strip != nullptr)   // v90: the real member name
+                    *(volatile uint32_t*) (dm_->h_strip + 56) = 0x03800000u | 1u;
                 const bool drained = release_gpu_waits(0);
                 const std::string words = dm_note();
                 err = "verify: device wait aborted at layer " + std::to_string(l) + words + released_note(drained) + peer_released();
