@@ -521,8 +521,18 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
         asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(tn));
         if (tn - tb > 60000000000ull) {   // 60 s (the step-9 probe): outlasts a cold first CPU-tier pool dispatch
             if (aw != nullptr && atomicCAS((unsigned long long*) aw, 0ull,
-                    wait_abort_code_of(kWaitLazyTier, (unsigned) v, 0u, (unsigned) stop_value)) == 0ull)
+                    wait_abort_code_of(kWaitLazyTier, (unsigned) v, 0u, (unsigned) stop_value)) == 0ull) {
+                // the step-9 v77: the v66 dual-writer idiom on the abort word -- v76 proved
+                // strip[56]=0 (the host's wait_abort_code() NEVER saw the atomicCAS'd sticky
+                // word, though the message prints its kind-32 payload read elsewhere): the
+                // 64-bit atomicCAS on the mapped abort page is the SAME GPU->host store
+                // class v67-v71 proved dead on new cudaHostAllocMapped allocations under
+                // this WDDM driver; the volatile 64-bit re-raise after __threadfence_system
+                // is the idiom every proven host-landing word (m_strip sites, h_flag_) uses
+                *(volatile unsigned long long*) aw =
+                    wait_abort_code_of(kWaitLazyTier, (unsigned) v, 0u, (unsigned) stop_value);
                 __threadfence_system();
+            }
             break;
         }
         __nanosleep(256);
