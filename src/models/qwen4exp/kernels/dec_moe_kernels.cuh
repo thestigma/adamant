@@ -172,25 +172,10 @@ __global__ void __launch_bounds__(kDmThreads) dm_route_kernel(DmRouteArgs a) {
                 *(volatile uint32_t*) (a.pub_ctr + 3) = 1u;   // arm that writes a.ring's n_cpu/counts
                                                   // mirror behind __syncthreads() -- publishes them
                                                   // globally before mode 2's spin can pass
-            // the step-9 doorbell gate: mode 1's publish block (any block index) mirrors the
-            // ring's counts into the mapped header; the combine's cpu/pmark gate reads that
-            // mirror, so h_seq_ must not outrank it. Bounded + abort-named like the sibling arms.
-            if (a.pub_ctr != nullptr) {
-                unsigned long long t0 = 0;
-                for (unsigned i = 0; *(volatile uint32_t*) (a.pub_ctr + 3) == 0u; ++i) {
-                    if ((i & 127u) == 0u) {
-                        const unsigned long long tt = dm_now();
-                        if (t0 == 0) t0 = tt;
-                        else if (tt - t0 > 5000000000ull) {   // 5 s: mode 1 never published
-                            unsigned long long* const aw = a.abort;
-                            if (aw != nullptr && atomicCAS(aw, 0ull, wait_abort_code_of(
-                                    kWaitRingPub, 3u, 0u, a.ring)) == 0ull) __threadfence_system();
-                            break;
-                        }
-                    }
-                    __nanosleep(32);
-                }
-            }
+            // (the step-9 doorbell-gate spin REMOVED: the 4c004ec2 build's ring-1 illegal access
+            // predates the WC experiment, and the strip evidence showed mode-1's block-0 arm
+            // (pub_ctr[3] setter) never executing -- an unproven spin on the mode-2 critical path
+            // is not worth its risk. The combine gate reads the mapped header's n_cpu instead.)
             __threadfence_system();
             // the peer's word: the ring, the tokens and whether it has entries (it fetches nothing otherwise)
             *(volatile uint32_t*) a.peer_seq_m = a.ring | (uint32_t) a.n_tok << 16 | (s_npeer > 0 ? 1u << 28 : 0u) |
