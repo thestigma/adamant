@@ -83,7 +83,7 @@ bool Verifier::capture(int T, std::string& err) {
     // node dependencies statically (cudaEventQuery at abort proved the live probe perturbs).
     if (const char* dir = getenv("BASALT_GRAPH_DUMP_DIR")) {
         char dpath[512];
-        snprintf(dpath, sizeof dpath, "%s%cverify-T%d.dot", dir, '\', T);
+        snprintf(dpath, sizeof dpath, "%s/verify-T%d.dot", dir);
         cudaGraphDebugDotPrint(graph, dpath, cudaGraphDebugDotFlagsVerbose);
         cudaGetLastError();   // a print failure must never fail the capture
     }
