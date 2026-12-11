@@ -41,12 +41,10 @@ bool Verifier::WindowRecorder::run() {
         if (!post(l)) return false;
         if (l + 1 < v_.le_ && !pre(l + 1)) return false;
     }
-    // the step-9 v22: the run()-tail join is the graph-dump cycle's back-edge (combine <-
-    // ... <- commit_finish <- lz_join_): skip it for the :104-forked shape (the fork sits
-    // above the post() ev_join_[l] join, which closes the commit edge instead). T=1 never
-    // opens lz_open, so this skip cannot produce the v1-v21 'T=1 unjoined work' -- if that
-    // signature survives even THIS shape, the suspect is the member field, not any wait.
-    if (lz_open) cudaStreamWaitEvent(cs, v_.lz_join_, 0);   // v26: EXACT pre-cut run()-tail join
+    // the step-9 v35: guard the run()-tail join with the LIVE flag (v34's :104 hoisted
+    // store) -- the 10:13/10:18 ':54-guard lesson' was learned while the flag was dead
+    // (v26-v28 lost the :216 store), so the guarded tail is the one untested placement
+    if (lz_open && !v_.lz_forked_) cudaStreamWaitEvent(cs, v_.lz_join_, 0);
     if (v_.le_ < g.n_layers) {   // a layer split's earlier stage: hand the residual on, no head
         float* hout = v_.hand_out_;
         copy_from_mapped(hout, v_.R_, (int64_t) T * HC * N, cs);

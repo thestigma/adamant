@@ -226,7 +226,6 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
                      // and the run()-tail join (record.cpp -- guarding THAT produced the
                      // 10:13/10:18 v22/v24 'unjoined work' 503s when the flag write sat
                      // after the wait it was supposed to skip)
-        v_.lz_forked_ = true;
         lz_open = false;
     }
     float* xm = v_.mixed_;
