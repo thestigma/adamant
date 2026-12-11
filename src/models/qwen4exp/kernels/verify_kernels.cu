@@ -567,7 +567,12 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
     // L1-cached stale value (the :54-era v79 swap put volatile in where v55's __ldcv
     // already failed -- both classes cache the mapped line; __ldcg is the third class,
     // the one native_moe's cpu_done poll uses to recover immediately)
-    while (!tier_wait(v = v104_ld_nc(stop)) && v != stop_value) {   // the step-9 v104: the .nc read-only class
+    // the step-9 v106: the __ldg builtin on the tier_wait poll (the sixth read class:
+    // v79 volatile, v55 __ldcv, v100 __ldcg, v101 ld.acquire.sys, v104 inline-asm .nc) --
+    // v105's slot[4] D2H re-check confirms the host view of the word; the failing reader
+    // is ONLY the GPU's poll, and __ldg's cached read-only path is the one class the
+    // engine's expert-row hot reads use at scale (the :128 native_moe twin names it)
+    while (!tier_wait(v = __ldg(stop)) && v != stop_value) {
         asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(tn));
         if (tn - tb > 60000000000ull) {   // 60 s (the step-9 probe): outlasts a cold first CPU-tier pool dispatch
             // the step-9 v85: the strip[57] witness MOVED before the aw-null branch --

@@ -187,7 +187,15 @@ std::string Verifier::dm_note() const {
             volatile uint32_t* slot = d->h_strip + 16;
             bool ok = d->plan != nullptr;
             ok = ok && cudaMemcpyAsync((void*) slot, d->plan, 16, cudaMemcpyDeviceToHost, ds) == cudaSuccess;
-            // (6.4: cseen is mapped -- no D2H leg; slot[4] stays ring-33's grouped-down group count)
+            // the step-9 v105: slot[4] = cseen via the SAME async D2H copy-engine leg --
+            // v99b moved cseen onto the Portable page, and v100-v104 proved all FIVE SM
+            // read classes (volatile, __ldcv, __ldcg, ld.acquire.sys, ld.global.nc) keep
+            // sampling the stale line even though the host release lands on the address
+            // ('pin 4294967295'); the copy engine reads sysmem through a separate path the
+            // SM's L1 never taints (the :189 D2H already proves this channel lands: the
+            // plan 0/0/0/80 line comes from it)
+            if (ok && d->h_cseen != nullptr)
+                ok = ok && cudaMemcpyAsync((void*) &slot[4], d->h_cseen, 4, cudaMemcpyDeviceToHost, ds) == cudaSuccess;
             ok = ok && cudaStreamSynchronize(ds) == cudaSuccess;
             cudaStreamDestroy(ds);
             if (ok)
