@@ -229,9 +229,16 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
         // cseen(33) <- combine(33)) loses its cs_ anchor edge while the v46 fork keeps
         // lz_s_ starting at the post()-tail ev_join_[l], ABOVE the combine's transitive
         // cs_ predecessors (verify-T*.dot hop 9: rec_kernel -> gdn -> ... -> combine)
-        if (!v_.pdl_rec_) cudaStreamWaitEvent(cs, v_.lz_join_, 0);   // v54: the v51 live-
-                                                     // guarded skip (plain-PDL pass only,
-                                                     // the v45-proven T=1-safe placement)
+        cudaStreamWaitEvent(cs, v_.lz_join_, 0);   // v109d: the TRUE pre-cut first arm
+                                                     // (v72's 'both :216 waits back to
+                                                     // pre-cut' replaced only the second
+                                                     // arm -- the v54 !pdl_rec_ scoped skip
+                                                     // survived the v72b-v109c chain, so
+                                                     // every 'baseline' run 13:21-16:11
+                                                     // actually skipped :216 on the
+                                                     // plain-PDL pass: the v65 shape. The
+                                                     // v49 11:39/v71 13:16 pre-cut reading
+                                                     // is re-verified by the next smoke.)
                                                      // on the v53 mapped-epoch base -- the
                                                      // control at 11:58 proved the mapped
                                                      // h_commit_ read innocent (identical
