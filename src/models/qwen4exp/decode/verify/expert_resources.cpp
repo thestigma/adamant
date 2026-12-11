@@ -173,8 +173,17 @@ bool Verifier::dm_init(std::string& err) {
               // WDDM BAR write-combining window treats as a separate coherence granule
               // from the sites 0..62 the witnesses hammer; landed_pin is its own
               // allocation, so word 0 is the only word (the :160 kPinSlots*4 page)
-              nullptr != (d->h_cseen = (uint32_t*) d->landed_pin) &&
-              nullptr != (d->cseen = (uint32_t*) d->landed_pin) &&
+              // the step-9 v109: cseen back to the cudaMalloc device word (h_cseen
+              // nullptr) -- v108's 16:07 run is the decisive isolation: the host's own
+              // pre-raise ((volatile uint32_t*) h_cseen) = ring BEFORE the launch left
+              // the dump reading 'cseen 4294967295' (dm_note's release) while tier_wait
+              // STILL timed out at kind 32 (v = 32): the GPU's poll never saw the value
+              // the host wrote to the Portable page -- v99b's h_cseen=cseen=landed_pin
+              // alias put the device-side poll and the host-side write on two
+              // translations of one allocation that are not coherent with each other on
+              // this WDDM driver; the device word is the only channel both the combine
+              // (:380) and the commit (:536) touch on the SAME GPU translation
+              cudaMalloc((void**) &d->cseen, 4) == cudaSuccess && cudaMemset(d->cseen, 0, 4) == cudaSuccess &&
               cudaMalloc((void**) &d->landed, (size_t) (d->rings + 1) * 4) == cudaSuccess &&
               cudaMemset(d->landed, 0, (size_t) (d->rings + 1) * 4) == cudaSuccess;
     // (v99b: landed_pin already allocated above; the failure path leaves it null and the
