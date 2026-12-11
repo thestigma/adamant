@@ -31,10 +31,11 @@ inline bool mapped(size_t bytes, void** h, void** d, unsigned flags = 0) {
     // WDDM, cached (non-WC) mapped sysmem can trail the GPU's reads by tens of seconds -- the
     // strip[9] = 0x90021 timing (the combine saw cpu_done = 33 ~60 s LATE, after the commit
     // aborted at kind 32) matches exactly. WriteCombined is the documented GPU-prompt memory type.
-    if (cudaHostAlloc(h, bytes, cudaHostAllocMapped | cudaHostAllocWriteCombined |
-                      (peer_portable() ? cudaHostAllocPortable : 0) | flags) != cudaSuccess) {
-        if (cudaHostAlloc(h, bytes, cudaHostAllocMapped | (peer_portable() ? cudaHostAllocPortable : 0)) != cudaSuccess) return false;
-    }
+    // BISECT 4: WC reverted again (a7d05620 + 6388b5b2 both hit ring-1 illegal access WITH the
+    // flag; 8aec1f5d was clean without it) -- the engine's __ldcv/__ldcg vector reads of the
+    // mapped h_xq/h_ymiss rows appear incompatible with WriteCombined pages on this driver.
+    // Host->device freshness must come from a different mechanism (see progress log next steps).
+    if (cudaHostAlloc(h, bytes, cudaHostAllocMapped | (peer_portable() ? cudaHostAllocPortable : 0) | flags) != cudaSuccess) return false;
     std::memset(*h, 0, bytes);
     return cudaHostGetDevicePointer(d, *h, 0) == cudaSuccess;
 }
