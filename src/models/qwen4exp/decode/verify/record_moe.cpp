@@ -106,17 +106,15 @@ bool Verifier::WindowRecorder::post(int64_t l) {
             }
         }
         if (lz_next) {
-            // the step-9 v46 graph-dump cut: fork lz_s_ on the SAME ev_join_[l] edge the
-            // pre() sites wait (record_layer.cpp:216/record.cpp:44 record it at the post()
-            // tail, above this branch) instead of a dedicated lz_fork_ event -- the dump
-            // chain (combine(33) <- ... <- commit_finish <- commit(33)@lz_s_ <-
-            // wait_event(lz_fork_)@:104 <- cseen(33) <- combine(33)) is broken at the
-            // fork edge itself: lz_s_ now starts at ev_join_[l], which the graph-dump
-            // proves is ABOVE the combine's transitive cs_ predecessors (hop 9: rec_kernel
-            // -> gdn -> ... -> combine), so the commit's cseen wait no longer closes a
-            // cycle through cs_'s own tail. The :104 branch order stays pre-cut otherwise.
-            cudaEventRecord(v_.ev_join_[(size_t) (l - v_.lb_)], cs);
-            cudaStreamWaitEvent(v_.lz_s_, v_.ev_join_[(size_t) (l - v_.lb_)], 0);
+            // the step-9 v64: the v46 ev_join_[l] fork edge is RETIRED -- v49 (11:39)
+            // and v54 (12:03) show join[32]='r' (the recorded ev_join_ edge COMPLETED)
+            // yet word 41=32 (ring 33's combine never entered): the ev_join_ fork's
+            // wait_event on lz_s_ is itself the starved link. Back to the dedicated
+            // lz_fork_ edge (the 09:15 pre-cut :104 shape) with the live :216 skip --
+            // the v46 x live-guard cross was never smoked; v56 mapped cseen + v60
+            // dumps + v62/v63 priority/PDL exonerations all stay
+            cudaEventRecord(v_.lz_fork_, cs);
+            cudaStreamWaitEvent(v_.lz_s_, v_.lz_fork_, 0);
             gdn_commit_lazy(lazy_args, v_.commit_ctl_,
                             lazy_layer(l + 1) ? (int) (gdn_idx[(size_t) (l + 1)] - gdn_first) : 0,
                             v_.dm_->tags ? v_.dm_->cseen : nullptr, ring, v_.lz_s_, v_.fin_blocks_, &pf,
