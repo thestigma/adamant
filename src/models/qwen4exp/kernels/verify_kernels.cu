@@ -517,7 +517,14 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
     asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(tn));
     const unsigned long long tb = tn;
     uint32_t v;
-    while (!tier_wait(v = __ldcv(stop)) && v != stop_value) {   // the step-9: .cv refresh class pairs the combine's st.release.sys
+    // the step-9 v79: the tier_wait poll's read class -- v78's strip[57]=0 proves the 60 s
+    // timeout break NEVER RAN: the __ldcv refresh (the 258993f2-era 'combine4's
+    // st.release.sys pairs .cv' assumption) never observes the mark on the v71 cudaMalloc
+    // device word, so the loop spins past 60 s and the host's 120 s serve_poll fires
+    // first (the 'abort lazy commit tier wait' line is the watchdog's wait_abort_text
+    // decode, not this site's). The proven host-landing witnesses (m_strip sites,
+    // h_flag_) all use plain volatile loads -- the same class here
+    while (!tier_wait(v = *(const volatile uint32_t*) stop) && v != stop_value) {
         asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(tn));
         if (tn - tb > 60000000000ull) {   // 60 s (the step-9 probe): outlasts a cold first CPU-tier pool dispatch
             if (aw != nullptr && atomicCAS((unsigned long long*) aw, 0ull,
