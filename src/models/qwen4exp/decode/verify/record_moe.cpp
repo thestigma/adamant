@@ -105,7 +105,7 @@ bool Verifier::WindowRecorder::post(int64_t l) {
                 pf.ids = v_.ids_; pf.n_ids = n * (int) K; pf.n_expert = (int) g.n_expert; pf.ptab = v_.dm_->ptab0 + l * g.n_expert;
             }
         }
-        if (lz_next && !lz_open) {   // the step-9 graph-dump cut: with the pre() back-edge
+        if (lz_next) {   // BISECT: fork-once guard reverted
                                       // skipped for the forked shape, lz_open is never cleared,
                                       // so fork once per window -- a re-Recorded lz_fork_ leaves
                                       // the commit graph's wait_event(lz_fork_) edge unjoined

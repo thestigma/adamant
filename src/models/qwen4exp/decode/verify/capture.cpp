@@ -53,9 +53,10 @@ bool Verifier::capture(int T, std::string& err) {
         if (lz_forked_) {   // the step-9 graph-dump cut: the DISCARDED PDL capture had recorded
                             // lz_fork_ (setting lz_forked_, which then skipped the pre()
                             // lz_join_ waits); the plain retry must see the pre-cycle shape
-                            // again or its lz_join_ stays unjoined (T>=1 'unjoined work')
-            cudaEventDestroy(lz_fork_); cudaEventDestroy(lz_join_);
-            lz_fork_ = lz_join_ = nullptr;
+                            // again or its lz_join_ stays unjoined (T>=1 'unjoined work').
+                            // DO NOT destroy lz_fork_/lz_join_ here: lifecycle.cpp creates them
+                            // ONCE per Verifier -- a freed handle poisons the NEXT window's
+                            // capture ('previous error during capture', the 08:53/08:56 runs)
             lz_forked_ = false;   // (lz_open is record_moe's per-call local -- reborn)
         }
         if (exec_t != nullptr) cudaGraphExecDestroy(exec_t);

@@ -51,7 +51,7 @@ bool Verifier::WindowRecorder::run() {
     // above it, so this pre() back-edge is redundant for that shape -- skip it: the cycle's
     // only stream edge. (v1-v11 matrix: every below-:189 fork cleared the 48-ring stream
     // because it sat behind this same wait; the :216 site keeps the guarded form.)
-    if (lz_open && !v_.lz_forked_) cudaStreamWaitEvent(cs, v_.lz_join_, 0);
+    if (lz_open) cudaStreamWaitEvent(cs, v_.lz_join_, 0);   // BISECT: guard reverted
     if (v_.le_ < g.n_layers) {   // a layer split's earlier stage: hand the residual on, no head
         float* hout = v_.hand_out_;
         copy_from_mapped(hout, v_.R_, (int64_t) T * HC * N, cs);
