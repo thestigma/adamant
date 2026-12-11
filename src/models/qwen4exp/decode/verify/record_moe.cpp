@@ -250,7 +250,7 @@ bool Verifier::WindowRecorder::post(int64_t l) {
         // cut, so the ring fork's own cs_ anchor (record_layer.cpp:446 records
         // ev_ring_join_ on ring_hi_; ringJ=- in every L1 matrix) drops for the forking
         // window while :216 keeps lz_join_ joined for EndCapture
-        if (ring_fork && !v_.lz_forked_) cudaStreamWaitEvent(cs, v_.ev_ring_join_, 0);   // the ring's launch
+        if (ring_fork) cudaStreamWaitEvent(cs, v_.ev_ring_join_, 0);   // v92: pre-cut (v91's 14:46 'unjoined work' re-proves this cs_ wait is a MANDATORY EndCapture join on every shape: :216, :54 and :240 leave exactly one legal cut -- the :54 tail -- which v46/v49/v72b/v83/v90 all wedge with; the captured graph's cycle has no legal single-edge removal)
     }
     if (dm) {
         // the combine polls the peers' rows themselves (with further peers always: the wait counts one done word);
