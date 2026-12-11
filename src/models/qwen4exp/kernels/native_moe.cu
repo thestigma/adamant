@@ -198,6 +198,7 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
     // nested inside if constexpr/if guards -- the :308 use needs the outer scope).
     const unsigned lnd_early = landed ? __ldcv((const unsigned int*) (landed + ring)) : 0u;
     const unsigned lnd_acq = landed ? ld_acquire_gpu((const unsigned int*) (landed + ring)) : 0xFFFFFFFFu;
+    uint32_t wv = 0u;   // the step-9 3a9ea2ea: function scope (the :332 late-gate arm uses it)
     if constexpr (WAITC) {
         // the step-9 74f35ec7 ordering proof: the strip[2] mark (:200) fires BEFORE the
         // lnd_acq read (:264) -- landed[32] turns 32 between them. Snapshot the gate input
@@ -221,7 +222,6 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
         // ring 35 while the commit dies at 33), so this loop cannot deadlock -- it just waits for
         // the store to propagate to the GPU's sysmem view.
         const bool hdr = ring_hdr != nullptr;
-        uint32_t wv = 0u;   // the step-9: hoisted for the poll mirrors (entry + late-gate arms)
         // the step-9 gate (the landed channel): mode 1's :112 st.release.gpu publishes s_ncpu
         // into landed[ring] -- DEVICE memory, the same per-ring array mode 2's :359
         // dm_ld_acquire spin waits on every layer (the engine's proven host-of-truth device
