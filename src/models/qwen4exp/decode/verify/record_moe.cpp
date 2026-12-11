@@ -118,6 +118,16 @@ bool Verifier::WindowRecorder::post(int64_t l) {
             // dumps + v62/v63 priority/PDL exonerations all stay
             cudaEventRecord(v_.lz_fork_, cs);
             cudaStreamWaitEvent(v_.lz_s_, v_.lz_fork_, 0);
+            // the step-9 v108: the DIAGNOSTIC pre-raise -- the host writes the ring's mark
+            // into cseen (the v99b Portable page) BEFORE the lazy commit's launch, so
+            // tier_wait's stop poll sees the value at its FIRST read: if the run passes,
+            // the sole broken leg is the GPU->host visibility of the combine's :380 mark
+            // (the host's own dm_note read lands per v99b, so the address is right); if it
+            // still wedges at kind 32, the commit polls a DIFFERENT translation than the
+            // host writes -- and the v99b alias itself is the flaw. NOT a fix: the ring
+            // order (the 258993f2 re-poll's premise) is intentionally violated for one run
+            if (v_.dm_->h_cseen != nullptr)
+                *(volatile uint32_t*) v_.dm_->h_cseen = (uint32_t) ring;
             gdn_commit_lazy(lazy_args, v_.commit_ctl_,
                             lazy_layer(l + 1) ? (int) (gdn_idx[(size_t) (l + 1)] - gdn_first) : 0,
                             // the step-9 v69: pass the HOST view (h_cseen) as the commit's
