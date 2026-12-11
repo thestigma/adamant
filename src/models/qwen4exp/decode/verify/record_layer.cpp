@@ -229,10 +229,14 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
         // cseen(33) <- combine(33)) loses its cs_ anchor edge while the v46 fork keeps
         // lz_s_ starting at the post()-tail ev_join_[l], ABOVE the combine's transitive
         // cs_ predecessors (verify-T*.dot hop 9: rec_kernel -> gdn -> ... -> combine)
-        cudaStreamWaitEvent(cs, v_.lz_join_, 0);   // CONTROL: pre-cut wait (v49 shape) --
-                                                     // if this wedges too, the v53 mapped
-                                                     // h_commit_ read is innocent and the
-                                                     // :216/:54 skip is the sole trigger
+        if (!v_.pdl_rec_) cudaStreamWaitEvent(cs, v_.lz_join_, 0);   // v54: the v51 live-
+                                                     // guarded skip (plain-PDL pass only,
+                                                     // the v45-proven T=1-safe placement)
+                                                     // on the v53 mapped-epoch base -- the
+                                                     // control at 11:58 proved the mapped
+                                                     // h_commit_ read innocent (identical
+                                                     // v49 wedge), so the skip is the sole
+                                                     // remaining replay-class lever
         v_.lz_forked_ = true;   // the :216 observation: this pre() followed an :104 fork
         lz_open = false;
     }
