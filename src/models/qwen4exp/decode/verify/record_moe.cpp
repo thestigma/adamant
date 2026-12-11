@@ -289,7 +289,14 @@ bool Verifier::WindowRecorder::post(int64_t l) {
     // Restore the join on the forking shape too: ring_hi_'s route(l+1) is recorded in
     // pre(l+1) -- ABOVE the :119 fork -- so this adds no cycle; v91's 'unjoined work'
     // died on the :216-MID skip, not on this edge, and :216 stays pre-cut (v109d).
-    if (ring_fork && lz_forked && !v_.prof_on_) cudaStreamWaitEvent(cs, v_.ev_ring_join_, 0);
+    // the step-9 v116: the :266 re-join RETIRED on the forking shape (back to v110's
+    // :250-guarded state) -- v115 proved the :252 skip alone does NOT reproduce v2's
+    // mtp-clean state, so the surviving correlates are (a) v110's stop=nullptr spin
+    // removal or (b) v111's :266 join; v116 isolates (b): if v116 (= v110 exactly)
+    // crashes and v111 crashed too, (b) is exonerated and (a) is the correlate --
+    // meaning the mtp relay expects the commit's cseen-gated timing, i.e. the must-only
+    // commit drains EARLIER than the spinning commit did, and the relay's R_rows
+    // lifetime assumes the later drain. v117 then tests the spin back (stop=cseen).
     if (dm) {
         // the combine polls the peers' rows themselves (with further peers always: the wait counts one done word);
         // one peer's done word also ends the poll, but with further peers only a release does (word 60).  Without
