@@ -173,14 +173,27 @@ __global__ void __launch_bounds__(kDmThreads) dm_route_kernel(DmRouteArgs a) {
         if (arrived == gridDim.x) {
             *a.ctr = 0u;
             if (a.stats != nullptr) a.stats[0] = dm_clock();
-            if (a.pub_ctr != nullptr && pub)   // the step-9: mode 1's LAST-arriving block -- the same
-                *(volatile uint32_t*) (a.pub_ctr + 3) = 1u;   // arm that writes a.ring's n_cpu/counts
-                                                  // mirror behind __syncthreads() -- publishes them
-                                                  // globally before mode 2's spin can pass
-            // (the step-9 doorbell-gate spin REMOVED: the 4c004ec2 build's ring-1 illegal access
-            // predates the WC experiment, and the strip evidence showed mode-1's block-0 arm
-            // (pub_ctr[3] setter) never executing -- an unproven spin on the mode-2 critical path
-            // is not worth its risk. The combine gate reads the mapped header's n_cpu instead.)
+            if (pub && a.pub_ctr != nullptr)   // the step-9: mode 1's LAST-arriving block (the
+                *(volatile uint32_t*) (a.pub_ctr + 3) = 1u;   // :155 atomicAdd arm -- the engine's
+                                               // PROVEN device-RMW-visible channel; the block-0
+                                               // plain store never executed (a90fc15d strip[8]=0))
+            if (pub && a.pub_ctr != nullptr) {   // the step-9: mode 1's last-arrival arm signals
+                unsigned long long t0 = 0;       // pub_ctr[3]; wait for it (bounded, abort-named
+                for (unsigned i = 0; *(volatile uint32_t*) (a.pub_ctr + 3) == 0u; ++i) {   // like
+                    if ((i & 127u) == 0u) {      // the :385/:405/:424 siblings), THEN stamp the
+                        const unsigned long long tt = dm_now();   // device-visible counts[3]
+                        if (t0 == 0) t0 = tt;    // (ring_hdr->ring_counts[3]) with the header's
+                        else if (tt - t0 > 5000000000ull) {   // s_ncpu -- the combine gate reads
+                            unsigned long long* const aw = a.abort;   // it via __ldcg (GPU->GPU on
+                            if (aw != nullptr && atomicCAS(aw, 0ull, wait_abort_code_of(   // the
+                                    kWaitRingPub, 3u, 0u, a.ring)) == 0ull) __threadfence_system();   // mapped page,
+                            break;               // the cf0b4060-proven direction).
+                        }
+                    }
+                    __nanosleep(32);
+                }
+                a.ring_m->ring_counts[3] = s_ncpu;
+            }
             __threadfence_system();
             // the peer's word: the ring, the tokens and whether it has entries (it fetches nothing otherwise)
             *(volatile uint32_t*) a.peer_seq_m = a.ring | (uint32_t) a.n_tok << 16 | (s_npeer > 0 ? 1u << 28 : 0u) |
