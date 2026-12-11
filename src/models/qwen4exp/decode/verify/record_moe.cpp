@@ -34,7 +34,7 @@ bool Verifier::WindowRecorder::post(int64_t l) {
     using namespace basalt::kernels;
     if (g.dense()) {
         // the step-9 v113 (GLM E1): post(l)'s boundary stamp (dense early-return arm)
-        if (v_.ev_post_.size() > (size_t) (l - v_.lb_)) cudaEventRecord(v_.ev_post_[(size_t) (l - v_.lb_)], cs);
+        if (v_.ev_post_.size() > (size_t) (l - v_.lb_)) basalt::kernels::ev_record("post-boundary", v_.ev_post_[(size_t) (l - v_.lb_)], cs);
         return layer_tail(l);   // the feed-forward ran in `pre`
     }
     const int n = T;
@@ -120,7 +120,7 @@ bool Verifier::WindowRecorder::post(int64_t l) {
             // lz_fork_ edge (the 09:15 pre-cut :104 shape) with the live :216 skip --
             // the v46 x live-guard cross was never smoked; v56 mapped cseen + v60
             // dumps + v62/v63 priority/PDL exonerations all stay
-            cudaEventRecord(v_.lz_fork_, cs);
+            basalt::kernels::ev_record("lz_fork_", v_.lz_fork_, cs);
             cudaStreamWaitEvent(v_.lz_s_, v_.lz_fork_, 0);
             // the step-9 v108: the DIAGNOSTIC pre-raise -- the host writes the ring's mark
             // into cseen (the v99b Portable page) BEFORE the lazy commit's launch, so
@@ -151,7 +151,7 @@ bool Verifier::WindowRecorder::post(int64_t l) {
                             // removal of the fragile cross-stream dependency class
                             nullptr, ring, v_.lz_s_, v_.fin_blocks_, &pf,
                             (uint32_t*) v_.dm_->m_strip);
-            cudaEventRecord(v_.lz_join_, v_.lz_s_);
+            basalt::kernels::ev_record("lz_join_", v_.lz_join_, v_.lz_s_);
             lz_open = true;
             lz_forked = true;   // the step-9 v2 shape (bisected: v4's fork-below-:189 fixes the
                                  // 48-ring wedge but deterministically crashes mtp prefill at
@@ -386,7 +386,7 @@ bool Verifier::WindowRecorder::dense_ffn(int64_t l, const LayerView& v) {
     }
     stamp(l, 18);
     // the step-9 v113 (GLM E1): post(l)'s boundary stamp (the main return)
-    if (v_.ev_post_.size() > (size_t) (l - v_.lb_)) cudaEventRecord(v_.ev_post_[(size_t) (l - v_.lb_)], cs);
+    if (v_.ev_post_.size() > (size_t) (l - v_.lb_)) basalt::kernels::ev_record("post-boundary", v_.ev_post_[(size_t) (l - v_.lb_)], cs);
     return true;
 }
 

@@ -46,6 +46,12 @@ void wait_abort_clear();
 // logs EV-FAIL with the handle. Replace cudaEventQuery(e) with ev_query("site", e).
 cudaError_t ev_query(const char* site, cudaEvent_t e);
 
+/// the step-9 v120: the RECORD half of the registry -- an invalid handle passed to
+/// cudaEventRecord DURING capture becomes a graph node, and the failure only surfaces
+/// when the instantiated graph replays the node (a query-side wrapper cannot see it);
+/// this names site + handle + rc at the record call itself.
+cudaError_t ev_record(const char* site, cudaEvent_t e, cudaStream_t s);
+
 }  // namespace basalt::kernels
 
 #if defined(__CUDACC__)

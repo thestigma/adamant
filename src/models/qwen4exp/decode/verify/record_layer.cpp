@@ -86,11 +86,11 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
         } else {
             try {
                 if (ple_fork) {
-                    cudaEventRecord(v_.ev_fork_, cs);
+                    basalt::kernels::ev_record("ev_fork_", v_.ev_fork_, cs);
                     cudaStreamWaitEvent(pside, v_.ev_fork_, 0);
                     bf16_gemv_fp32_mmvf_multi(v_.ple_, N, ss.ple.w.value_bf16,
                                               v_.z_, N, N, N, n, pside);
-                    cudaEventRecord(v_.ev_join_[(size_t) (l - v_.lb_)], pside);
+                    basalt::kernels::ev_record("ev_join_.pside", v_.ev_join_[(size_t) (l - v_.lb_)], pside);
                 }
                 ple_key_rows(v_.ple_, n, ss.ple.w, v_.xn_, v_.ple_q8_, cs);
                 if (ple_fork) cudaStreamWaitEvent(cs, v_.ev_join_[(size_t) (l - v_.lb_)], 0);
@@ -352,7 +352,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
     }
     if (g.dense()) return dense_ffn(l, v);   // the feed-forward is a gated MLP: no router, experts or side branch
     if (sh_fork) {
-        cudaEventRecord(v_.ev_fork_, cs);
+        basalt::kernels::ev_record("ev_fork_", v_.ev_fork_, cs);
         cudaStreamWaitEvent(sh_stream, v_.ev_fork_, 0);
         if (sh_read) cudaStreamWaitEvent(v_.sh_hi2_, v_.ev_fork_, 0);
     }
@@ -376,7 +376,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
             if (sh_pair) {
                 bf16_gemv_fp32_mmvf_pair(v_.mixed_, N, (const uint16_t*) w_router->data, v_.logits_, NE, NE,
                                          (const uint16_t*) w_gi->data, v_.sh_g_, 1, 1, N, n, cs);
-                if (sh_fork) cudaEventRecord(v_.ev_rg_, cs);
+                if (sh_fork) basalt::kernels::ev_record("ev_rg_", v_.ev_rg_, cs);
             } else {
                 bf16_gemv_fp32_mmvf_multi(v_.mixed_, N, (const uint16_t*) w_router->data, v_.logits_, NE, N,
                                           NE, n, cs);
@@ -445,7 +445,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
             glue_ring.pub_ctr = v_.dm_->pub + 4 * r; glue_ring.pub_target = hc_fused_pub_arrivals();
             ring_fork = false;
         } else if (pk_ring) {   // the ring beside, CUDA0's plan and rows here
-            cudaEventRecord(v_.ev_ring_, cs);
+            basalt::kernels::ev_record("ev_ring_", v_.ev_ring_, cs);
             cudaStreamWaitEvent(v_.ring_hi_, v_.ev_ring_, 0);
             DmRouteArgs rp = ra;
             rp.mode = 2; rp.xq_pub = v_.dm_->xq_pub; rp.kinds = glue_on;
@@ -453,17 +453,17 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
                 PdlScope pp(false);
                 dec_moe_route(rp, v_.ring_hi_);
             }
-            cudaEventRecord(v_.ev_ring_join_, v_.ring_hi_);
+            basalt::kernels::ev_record("ev_ring_join_", v_.ev_ring_join_, v_.ring_hi_);
             ra.mode = 1;
         }
         if (!glue_on) dec_moe_route(ra, cs);
         if (ra.stage_src != nullptr) {   // the staged share's copy, beside the ring and CUDA0's own experts
-            cudaEventRecord(v_.dm_->st_fork, cs);
+            basalt::kernels::ev_record("st_fork", v_.dm_->st_fork, cs);
             cudaStreamWaitEvent(v_.dm_->st_s, v_.dm_->st_fork, 0);
             PdlScope pst(false);
             dec_moe_stage(ra, v_.staging_, v_.dm_->stage_stride,
                           (int64_t) basalt::kernels::cpu::expert_layout().blob_bytes(l), v_.dm_->stage_blocks, v_.dm_->st_s);
-            cudaEventRecord(v_.dm_->st_join, v_.dm_->st_s);
+            basalt::kernels::ev_record("st_join", v_.dm_->st_join, v_.dm_->st_s);
         }
     } else if (route_planned) {
     } else if (v_.ar_on()) {
@@ -508,7 +508,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
             err = std::string("verify shared expert: ") + e.what();
             return false;
         }
-        if (sh_fork) cudaEventRecord(v_.ev_join_[(size_t) (l - v_.lb_)], sh_stream);
+        if (sh_fork) basalt::kernels::ev_record("ev_join_.sh", v_.ev_join_[(size_t) (l - v_.lb_)], sh_stream);
         }
     }
     // dm: the route kernel wrote nat_xq_ (q8_1 rows); a float-row layer's grouped call and a tile layer's gate/up read
@@ -521,7 +521,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
     stamp(l, 18);
     // the step-9 v113 (GLM E1): pre(l)'s boundary stamp -- the event is recorded on cs_
     // so its 'r' at abort time means every node pre(l) enqueued completed
-    if (v_.ev_pre_.size() > (size_t) (l - v_.lb_)) cudaEventRecord(v_.ev_pre_[(size_t) (l - v_.lb_)], cs);
+    if (v_.ev_pre_.size() > (size_t) (l - v_.lb_)) basalt::kernels::ev_record("pre-boundary", v_.ev_pre_[(size_t) (l - v_.lb_)], cs);
     return true;
 }
 

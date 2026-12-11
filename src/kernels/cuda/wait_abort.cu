@@ -134,6 +134,19 @@ cudaError_t ev_query(const char* site, cudaEvent_t e) {
     return r;
 }
 
+cudaError_t ev_record(const char* site, cudaEvent_t e, cudaStream_t s) {
+    // the step-9 v120 (GLM 5.3 followup1 §1.3): see wait_abort.hpp.
+    if (e == nullptr) {
+        basalt::log::raw("EV-NULL record site=%s", site);
+        return cudaErrorInvalidValue;
+    }
+    const cudaError_t r = cudaEventRecord(e, s);
+    if (r != cudaSuccess)
+        basalt::log::raw("EV-FAIL record site=%s handle=%p rc=%d (%s)",
+                         site, (void*) e, (int) r, cudaGetErrorString(r));
+    return r;
+}
+
 std::string wait_abort_text(unsigned long long code) {
     const unsigned who = (unsigned) (code >> 56) & 0x7fu;
     char buf[128];
