@@ -58,6 +58,7 @@ bool Verifier::WindowRecorder::post(int64_t l) {
     // branch (below the ev_join_[l] wait) sees them; the dm block still fills pf.
     const bool lz_next = lazy && l + 1 < v_.le_ && (lazy_layer(l + 1) || is_qsa_layer(g, l + 1));
     GdnLazyPf pf;
+    bool lz_forked = false;   // the step-9 cycle cut: set at the lz branch's lz_fork_ record
     if (dm) {   // CUDA0's entries straight into their parts rows; the other tiers are read by the combine
         stamp(l, 19);
         const auto& f = lay.fmt[(size_t) l];
@@ -103,6 +104,20 @@ bool Verifier::WindowRecorder::post(int64_t l) {
                 }
                 pf.ids = v_.ids_; pf.n_ids = n * (int) K; pf.n_expert = (int) g.n_expert; pf.ptab = v_.dm_->ptab0 + l * g.n_expert;
             }
+        }
+        if (lz_next) {
+            cudaEventRecord(v_.lz_fork_, cs);
+            cudaStreamWaitEvent(v_.lz_s_, v_.lz_fork_, 0);
+            gdn_commit_lazy(lazy_args, v_.commit_ctl_,
+                            lazy_layer(l + 1) ? (int) (gdn_idx[(size_t) (l + 1)] - gdn_first) : 0,
+                            v_.dm_->tags ? v_.dm_->cseen : nullptr, ring, v_.lz_s_, v_.fin_blocks_, &pf,
+                            (uint32_t*) v_.dm_->m_strip);
+            cudaEventRecord(v_.lz_join_, v_.lz_s_);
+            lz_open = true;
+            lz_forked = true;   // the step-9 cycle cut: the ev_join_[l] wait below is the
+                                 // cycle's back-edge -- cs_ must not order combine(l+1) behind
+                                 // the shared chain when commit(l+1) already forked ABOVE it
+                                 // and spins for combine(l+1)'s cseen mark
         }
         if (glue_on) {
             DmGlueArgs ga;
@@ -191,26 +206,17 @@ bool Verifier::WindowRecorder::post(int64_t l) {
         }
         moe_hit_add(parts_out, hit_out, p_dst, p_counts + 1, cap, N, cs);
     }
-    if (!v_.prof_on_ && (v_.sh_hi_ != nullptr || v_.sh_cs_ != nullptr) && v_.ev_fork_ != nullptr &&
+    // the step-9 cycle cut (Qwen4Max round-5 §6 / Q-new-3): the ev_join_[l] wait orders cs_
+    // (hence combine(l+1) and every later cs_ node) behind the shared chain, while the
+    // side-stream commit(l+1) -- forked from cs_ ABOVE this wait -- spins for a cseen(l+1) that
+    // only combine(l+1) can raise: combine(l+1) -> ev_join_[l] -> sh_cs_ (forked below the
+    // lz_fork_ point) -> ... -> commit(l+1) -> cseen(l+1) -> combine(l+1). The back-edge is
+    // THIS wait: skip it when the branch already forked (the z-side inputs pf/ids_/ptab0 were
+    // read before the fork, so the chain's own ordering stays intact).
+    if (!lz_forked && !v_.prof_on_ && (v_.sh_hi_ != nullptr || v_.sh_cs_ != nullptr) && v_.ev_fork_ != nullptr &&
         l - v_.lb_ >= 0 && (size_t) (l - v_.lb_) < v_.ev_join_.size() && v_.ev_join_[(size_t) (l - v_.lb_)] != nullptr) {
         cudaStreamWaitEvent(cs, v_.ev_join_[(size_t) (l - v_.lb_)], 0);
         if (ring_fork) cudaStreamWaitEvent(cs, v_.ev_ring_join_, 0);   // the ring's launch
-    }
-    // the step-9 cycle cut (Qwen4Max round-5 §6 / Q-new-3): the lazy-commit branch used to fork
-    // at :104 -- ABOVE the ev_join_[l] wait -- so the side-stream commit(l+1) spun for a cseen
-    // that only this layer's combine (behind ev_join_[l], recorded on cs_ downstream of :104)
-    // can raise: combine -> ev_join_ -> lz_fork point -> commit -> cseen -> combine. The fork
-    // now happens AFTER the shared-chain waits; ids_/ptab0/cseen/commit_ctl_ are all produced
-    // earlier in the window, so the branch inputs stay valid and the back-edge is gone.
-    if (lz_next) {
-        cudaEventRecord(v_.lz_fork_, cs);
-        cudaStreamWaitEvent(v_.lz_s_, v_.lz_fork_, 0);
-        gdn_commit_lazy(lazy_args, v_.commit_ctl_,
-                        lazy_layer(l + 1) ? (int) (gdn_idx[(size_t) (l + 1)] - gdn_first) : 0,
-                        v_.dm_->tags ? v_.dm_->cseen : nullptr, ring, v_.lz_s_, v_.fin_blocks_, &pf,
-                        (uint32_t*) v_.dm_->m_strip);
-        cudaEventRecord(v_.lz_join_, v_.lz_s_);
-        lz_open = true;
     }
     if (dm) {
         // the combine polls the peers' rows themselves (with further peers always: the wait counts one done word);
