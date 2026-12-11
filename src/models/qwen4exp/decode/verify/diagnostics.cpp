@@ -52,6 +52,19 @@ std::string released_note(bool drained) {
 }
 }
 
+// the step-9 v107: the callback-context read of the cseen word -- six SM-path read
+// classes (v79 volatile, v55 __ldcv, v100 __ldcg, v101 ld.acquire.sys, v104 .nc, v106
+// __ldg) all sample the stale line even though the host's own dm_note read lands
+// ('pin 4294967295'): cudaStreamAddCallback runs in the driver's completion context,
+// a SEVENTH translation of the mapped page no SM's L1 ever taints
+struct V107Cb { const volatile unsigned int* h_cseen; volatile uint32_t* h_strip; };   // v107e: both members volatile per the DecMoe fields
+static void CUDART_CB v107_cb(cudaStream_t, cudaError_t, void* ud) {
+    V107Cb* c = static_cast<V107Cb*>(ud);
+    if (c->h_strip != nullptr)
+        c->h_strip[63] = 0x03F00000u | (c->h_cseen != nullptr ? *c->h_cseen : 0u);
+    delete c;
+}
+
 bool Verifier::release_gpu_waits(int timeout_ms) {
     // the step-9 v89: the v74 witnesses RE-ADDED (the v74/v88 edits were silently lost in
     // the v75-v88 churn -- every '53/54/55=0 => the release never ran' inference was an
@@ -201,7 +214,7 @@ std::string Verifier::dm_note() const {
             // SM's L1 never taints (the :189 D2H already proves this channel lands: the
             // plan 0/0/0/80 line comes from it)
             if (ok && d->h_cseen != nullptr)
-                ok = ok && cudaMemcpyAsync((void*) &slot[4], d->h_cseen, 4, cudaMemcpyDeviceToHost, ds) == cudaSuccess;
+                ok = ok && cudaMemcpyAsync((void*) &slot[4], (const void*) (uintptr_t) d->h_cseen, 4, cudaMemcpyDeviceToHost, ds) == cudaSuccess;   // v107f: the volatile-qualified pointer cast
             ok = ok && cudaStreamSynchronize(ds) == cudaSuccess;
             cudaStreamDestroy(ds);
             if (ok)
