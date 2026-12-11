@@ -158,7 +158,13 @@ int QfnEngine::init_verify() {
     }
     ver.set_route_tail_skip(o.route.tail_skip);
     ver.set_route_prior(o.route.prior);
-    ver.set_main_priority(o.batch > 0);   // beside a prompt read the slots' windows must win the SMs
+    // the step-9 v62: forced GREATEST priority for the solo lane's cs_ -- the v60 graph
+    // dump's raw node record shows the ring-33 combine4 at priority -5 (the side-branch
+    // class), and v59 proved it LAUNCHES (le=0) yet NEVER ENTERS (word 41=32): a -5 node
+    // submitted mid-window behind the host pool's pinned-memory work is the surviving
+    // WDDM starvation edge. The original rule ('beside a prompt read the slots' windows
+    // must win the SMs') targets the batch lane; the smoke lane runs batch=0 -> false.
+    ver.set_main_priority(true);
     if (peer.valid()) ver.set_peer(&peer);   // the window drives the peer tier itself
     for (const auto& xpe : xpeers)
         if (xpe->valid()) ver.add_peer(xpe.get());
