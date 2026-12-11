@@ -222,11 +222,11 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
     // lz_join_ <- commit(33) <- cseen(33) <- combine(33), edge-by-edge in the dumps);
     // non-forking windows (T=1 first) stay byte-identical to the 09:15 green shape
     if (lz_open) {
-        if (!v_.lz_pending_) cudaStreamWaitEvent(cs, v_.lz_join_, 0);   // v48: the FORKING
-                                                                         // window (pending
-                                                                         // lazy commit) skips
-                                                                         // the back-edge wait;
-                                                                         // others wait pre-cut
+        cudaStreamWaitEvent(cs, v_.lz_join_, 0);   // v49: pre-cut wait RESTORED -- the 10:13
+                                                     // (no skip) vs 10:18 (skip) pair proves
+                                                     // the :54/:216 waits are the capture's
+                                                     // anchors; the sole remaining delta vs
+                                                     // 10:13 is the v46 ev_join_[l] fork
         v_.lz_forked_ = true;   // the :216 observation: this pre() followed an :104 fork
         lz_open = false;
     }
