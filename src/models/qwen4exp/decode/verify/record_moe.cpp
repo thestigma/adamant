@@ -284,8 +284,8 @@ bool Verifier::WindowRecorder::post(int64_t l) {
     // for the :266-skipped race to be LIVE; without this line a green/black v111 is
     // uninformative (glue shape => race dormant). One raw log per forking layer.
     if (dm && ring_fork)
-        basalt::log::raw("v117 l=%lld glue=%d pk_ring=%d ring_fork=%d lz_next=%d lz_forked=%d",
-                         (long long) l, (int) glue_on, (int) pk_ring, (int) ring_fork,
+        basalt::log::raw("v117 l=%lld glue=%d ring_fork=%d lz_next=%d lz_forked=%d",
+                         (long long) l, (int) glue_on, (int) ring_fork,
                          (int) lz_next, (int) lz_forked);
     // the step-9 v111 (GLM 5.3 round-6 §3/§6.1): the ev_ring_join_ wait sits INSIDE the
     // :250 'if (!lz_forked && ...)' block, so on FORKING layers (lz_forked set at :148)
