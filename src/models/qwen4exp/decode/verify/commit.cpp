@@ -153,9 +153,10 @@ bool Verifier::capture_commit(std::string& err) {
         return false;
     }
     if (ce == cudaSuccess) {   // the step-9 GLM §6: env-gated commit-graph topology dump
-        if (const char* dir = getenv("BASALT_GRAPH_DUMP_DIR")) {
+        static const char* const s_dump_dir = getenv("BASALT_GRAPH_DUMP_DIR");   // local static
+        if (s_dump_dir != nullptr) {
             char dpath[512];
-            snprintf(dpath, sizeof dpath, "%s/commit.dot", dir);
+            snprintf(dpath, sizeof dpath, "%s/commit.dot", s_dump_dir);
             cudaGraphDebugDotPrint(graph, dpath, cudaGraphDebugDotFlagsVerbose);
             cudaGetLastError();
         }

@@ -81,9 +81,12 @@ bool Verifier::capture(int T, std::string& err) {
     // the step-9 GLM round-5 §6: env-gated graph topology dump -- the load-time T=1..8 window
     // captures ARE the wedged request's graphs, so these .dot files name the ev_join_/lz_fork_
     // node dependencies statically (cudaEventQuery at abort proved the live probe perturbs).
-    if (const char* dir = getenv("BASALT_GRAPH_DUMP_DIR")) {
+    static const char* const s_dump_dir = getenv("BASALT_GRAPH_DUMP_DIR");   // local static:
+    // runtime init-once (a bare getenv in the if-init was constant-folded at compile time and
+    // missed the bat's `set`)
+    if (s_dump_dir != nullptr) {
         char dpath[512];
-        snprintf(dpath, sizeof dpath, "%s/verify-T%d.dot", dir);
+        snprintf(dpath, sizeof dpath, "%s/verify-T%d.dot", s_dump_dir);
         cudaGraphDebugDotPrint(graph, dpath, cudaGraphDebugDotFlagsVerbose);
         cudaGetLastError();   // a print failure must never fail the capture
     }
