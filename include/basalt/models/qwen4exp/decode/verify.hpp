@@ -517,11 +517,6 @@ private:
     static constexpr int kPairRows = 4;     ///< indexer pooled rows a commit of one window can complete
     bool pl_restore(std::string& err);
     bool pl_commit_opt(int n_keep, std::string& err);
-    bool lz_forked_ = false;                        ///< the window's lazy commit was forked
-                                                    ///  (v23b: DERIVED from lz_pending_ at the
-                                                    ///  per-window reset -- no store inside any
-                                                    ///  captured region, which is what every
-                                                    ///  v1-v22 'T=1 unjoined work' variant had)
     bool pdl_rec_ = false;   // record_window may use programmatic dependent launch
     bool pdl_off_ = false;                 ///< ... a window failed to capture with it: the later ones go without
     // batch windows (see init_slots)
