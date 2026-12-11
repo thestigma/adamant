@@ -1,4 +1,5 @@
 #include "common.hpp"
+#include "basalt/kernels/wait_abort.hpp"   // the step-9 v121: ev_chk
 #include "basalt/core/diag.hpp"
 #include "basalt/core/load_progress.hpp"
 #include "basalt/models/qwen4exp/decode/verify.hpp"
@@ -55,6 +56,7 @@ bool Verifier::capture(int T, std::string& err) {
         stale_t = false;
         return capture(T, err);
     };
+    basalt::kernels::ev_chk("capture.begin");   // the step-9 v121: the sticky-error origin bracket
     if (cudaStreamBeginCapture(cs_, cudaStreamCaptureModeThreadLocal) != cudaSuccess) {
         err = "verify: begin capture failed";
         return false;
@@ -66,7 +68,9 @@ bool Verifier::capture(int T, std::string& err) {
     pdl_rec_ = false;
     const long pdl_n = basalt::kernels::pdl_count();
     cudaGraph_t graph = nullptr;
+    basalt::kernels::ev_chk("capture.end-pre");   // the step-9 v121
     const cudaError_t ce = cudaStreamEndCapture(cs_, &graph);
+    basalt::kernels::ev_chk("capture.end-post");  // the step-9 v121
     if (!ok) {
         if (graph) cudaGraphDestroy(graph);
         if (pdl_try) {
@@ -100,7 +104,9 @@ bool Verifier::capture(int T, std::string& err) {
         cudaGetLastError();   // a print failure must never fail the capture
     }
     const bool updated = exec_t != nullptr && stale_t;
+    basalt::kernels::ev_chk("instantiate-pre");   // the step-9 v121
     const cudaError_t ie = place_graph(exec_t, stale_t, graph, cudaGraphInstantiateFlagUseNodePriority) ? cudaSuccess : cudaGetLastError();
+    basalt::kernels::ev_chk("instantiate-post");  // the step-9 v121
     cudaGraphDestroy(graph);
     if (ie != cudaSuccess) {
         if (pdl_try) return retry_plain(cudaGetErrorString(ie));

@@ -134,6 +134,14 @@ cudaError_t ev_query(const char* site, cudaEvent_t e) {
     return r;
 }
 
+void ev_chk(const char* phase) {
+    // the step-9 v121: see wait_abort.hpp -- logs only the FIRST sighting per phase name
+    // would flood; log every call (the sequence itself is the instrument: the first line
+    // with rc!=0 names the phase that raised, the ones after it show the re-accumulation)
+    const cudaError_t r = cudaGetLastError();
+    basalt::log::raw("CHK %s rc=%d (%s)", phase, (int) r, cudaGetErrorString(r));
+}
+
 cudaError_t ev_record(const char* site, cudaEvent_t e, cudaStream_t s) {
     // the step-9 v120 (GLM 5.3 followup1 §1.3): see wait_abort.hpp.
     if (e == nullptr) {

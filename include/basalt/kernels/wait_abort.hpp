@@ -46,6 +46,12 @@ void wait_abort_clear();
 // logs EV-FAIL with the handle. Replace cudaEventQuery(e) with ev_query("site", e).
 cudaError_t ev_query(const char* site, cudaEvent_t e);
 
+/// the step-9 v121 (GLM 5.3 followup1 §1.4d): the phase checkpoint -- cudaGetLastError
+/// both REPORTS the sticky error and CLEARS it, so consecutive CHMs bracket which phase
+/// first raises it even when the raising API is inside the CUDA runtime itself (the
+/// registry's 22 wrapped sites stayed silent through 208 hits).
+void ev_chk(const char* phase);
+
 /// the step-9 v120: the RECORD half of the registry -- an invalid handle passed to
 /// cudaEventRecord DURING capture becomes a graph node, and the failure only surfaces
 /// when the instantiated graph replays the node (a query-side wrapper cannot see it);
