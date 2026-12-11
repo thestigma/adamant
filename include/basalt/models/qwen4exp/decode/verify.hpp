@@ -740,7 +740,10 @@ private:
     // previous layer's combine waits for the CPU pool or the peer's rows.
     cudaStream_t lz_s_ = nullptr;
     cudaEvent_t lz_fork_ = nullptr, lz_join_ = nullptr;
-    bool lz_pending_ = false;                       ///< a commit whose lazy layers no window has applied yet
+    bool lz_pending_ = false;
+    bool lz_forked_ = false;   // the step-9 graph-dump cut: the last post() forked the lazy
+                                // commit AFTER joining ev_join_[l] -- the pre() lz_join_ wait is
+                                // then the cycle's back-edge and is skipped                       ///< a commit whose lazy layers no window has applied yet
     bool finisher_on() const;                        ///< solo windows start with the finisher
     bool lazy_on() const;                            ///< the GDN layers after the first are committed lazily
     bool commit_begun() const;                       ///< the begin kernel of the last async commit has run
