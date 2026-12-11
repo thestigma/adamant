@@ -435,6 +435,17 @@ __device__ __forceinline__ uint32_t v101_ld_acquire_sys(const uint32_t* p) {
     asm volatile("ld.acquire.sys.global.u32 %0, [%1];" : "=r"(v) : "l"(p) : "memory");
     return v;
 }
+// the step-9 v104: the ld.global.nc (texture/read-only data-path) class -- the fifth
+// poll flavor on the cseen word (v79 volatile, v55 __ldcv, v100 __ldcg, v101 .sys
+// acquire): v103's st.global.wt non-posted mark AND the v99b host release ('pin
+// 4294967295') both land on the Portable page, yet every cached-path read keeps
+// sampling the stale line -- .nc routes through the non-coherent read-only path which
+// on this WDDM driver maps a separate (uncached) translation of sysmem
+__device__ __forceinline__ uint32_t v104_ld_nc(const uint32_t* p) {
+    uint32_t v;
+    asm volatile("ld.global.nc.u32 %0, [%1];" : "=r"(v) : "l"(p) : "memory");
+    return v;
+}
 
 __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayers a, int conv_blocks, CommitCtl* ctl,
                                                                   int must_layers, const uint32_t* stop,
@@ -492,7 +503,7 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
             // returning the stale word (the GPU caches mapped-host lines in L1 and the
             // host's PCIe write never invalidates them on this WDDM driver -- the same
             // L1-stale mapped-memory class native_moe's :335 comment names)
-            const bool more = c < must || (stop != nullptr && v101_ld_acquire_sys(stop) != stop_value);   // the step-9 v101
+            const bool more = c < must || (stop != nullptr && v104_ld_nc(stop) != stop_value);   // the step-9 v104: the .nc read-only path
             s_i = c < total && more ? (int) atomicAdd(claim, 1u) : total;
         }
         __syncthreads();
@@ -556,7 +567,7 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
     // L1-cached stale value (the :54-era v79 swap put volatile in where v55's __ldcv
     // already failed -- both classes cache the mapped line; __ldcg is the third class,
     // the one native_moe's cpu_done poll uses to recover immediately)
-    while (!tier_wait(v = v101_ld_acquire_sys(stop)) && v != stop_value) {   // the step-9 v101: the .sys acquire class
+    while (!tier_wait(v = v104_ld_nc(stop)) && v != stop_value) {   // the step-9 v104: the .nc read-only class
         asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(tn));
         if (tn - tb > 60000000000ull) {   // 60 s (the step-9 probe): outlasts a cold first CPU-tier pool dispatch
             // the step-9 v85: the strip[57] witness MOVED before the aw-null branch --
