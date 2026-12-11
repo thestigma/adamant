@@ -201,6 +201,12 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
     uint32_t wv = 0u;   // the step-9 3a9ea2ea: function scope (the :332 late-gate arm uses it)
     const bool hdr = ring_hdr != nullptr;   // the step-9 53536c9b: function scope (the :350 late-gate arm uses it)
     if constexpr (WAITC) {
+        // the step-9 Qwen4Max round-5 §5: the ONE discriminator -- a NON-sticky per-ring entry
+        // stamp (word 41) at the very top of the WAITC block, before any gate. Word 41 == 33 ->
+        // combine(33) launched (investigate the gate); 32/1 -> combine(33) NEVER launched and
+        // the stall is upstream on cs_ (the boolean was never the problem).
+        if (blockIdx.x == 0 && blockIdx.y == 0 && threadIdx.x == 0 && cseen_site2)
+            *(volatile uint32_t*) (cseen_site2 + 41) = ring;
         // the step-9 74f35ec7 ordering proof: the strip[2] mark (:200) fires BEFORE the
         // lnd_acq read (:264) -- landed[32] turns 32 between them. Snapshot the gate input
         // FIRST (word 37 = the before-mark value; both reads hoisted to function scope).

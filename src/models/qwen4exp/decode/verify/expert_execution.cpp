@@ -42,6 +42,8 @@ bool Verifier::dm_begin(std::string& err, DecodeGaps* gm) {
             *(volatile uint32_t*) (dm_->h_pub + i * 4) = 0;
     for (int i = 0; i < 10; ++i)   // the step-9 progress strip: unambiguous per-window words (Qwen4Max 6.6)
         *(volatile uint32_t*) (dm_->h_strip + i) = 0;
+    if (dm_->h_strip != nullptr)
+        *(volatile uint32_t*) (dm_->h_strip + 41) = 0;   // the step-9 Qwen4Max §5: the ring-41 entry stamp resets per window
     if (dm_->tag && dm_->tag_dirty) {   // a released window left rows written: back to unwritten
         for (size_t i = 0; i < dm_->rows_words; ++i)
             ((volatile uint32_t*) dm_->h_rows)[i] = basalt::kernels::dec_moe_tag_word();
