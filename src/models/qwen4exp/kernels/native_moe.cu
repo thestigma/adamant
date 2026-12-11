@@ -224,12 +224,16 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
         // (:107) on the SAME mapped page the engine's x_m/landed arrays prove GPU->GPU coherent;
         // the host->GPU direction is the broken one (n_cpu reads 0 in-kernel while the host dump
         // reads 80), which no sysmem variant (volatile/__ldcg/WC/Portable/retry) fixed.
-        // the step-9 a0d37a4e matrix: __ldcg (.cg = L1-only), ld.acquire.gpu on the int32_t word
-        // (u32 asm mnemonic -- a signed/unsigned PTX type mismatch) and n_cpu/n_peer/ring_counts
-        // all trail; the PLAIN volatile read is the idiom the host dump itself uses to see
-        // n_cpu = 80 (DmRing::n_cpu is already volatile-qualified -- drop the redundant cast).
-        const bool cpu = hdr ? ring_hdr->ring_counts[3] > 0 : plan->counts[3] > 0;
-        pmark = !cpu && (hdr ? ring_hdr->ring_counts[2] > 0 : plan->counts[2] > 0);
+        // the step-9 166e1155 corrected decode: the strip[2] low bits are the RING (0x40020 =
+        // entry at ring 32, !cpu && !pmark; 0x40021 = entry at 33, pmark) -- the pmark mark
+        // PROVES plan->counts[2] = 1 lands in time on the device plan while the SAME block's
+        // :101 counts[3] = s_ncpu store reads 0. The last untested read class on that struct:
+        // __ldcv (.cv = the :154 L2-refresh idiom the engine uses for its own mapped rows).
+        // The header fallbacks stay (the host dump proves n_cpu/ring_counts[2] land there too).
+        const bool cpu = __ldcv((const unsigned int*) &plan->counts[3]) > 0u ||
+                         (hdr && ring_hdr->n_cpu > 0) || (hdr && ring_hdr->ring_counts[3] > 0);
+        pmark = !cpu && (__ldcv((const unsigned int*) &plan->counts[2]) > 0u ||
+                         (hdr && ring_hdr->n_peer > 0) || (hdr && ring_hdr->ring_counts[2] > 0));
         // the step-9 a90fc15d proof: mode 1's :98-101 counts[0]/[2] stores land (strip[1] = 40 groups,
         // pmark = 33|0x40000000 needs counts[2] = 1) while counts[3] = s_ncpu stays 0 at the combine's
         // read -- and the :64 a.plan->counts[3] write is the SIDE stream's separate DmPlan (the ring
