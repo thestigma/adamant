@@ -85,7 +85,13 @@ bool MtpDrafter::prefill_cur(const float* R_rows, const int32_t* next_tokens, in
             const int T = (int) std::min<int64_t>(batch, n - c);
             if (cell0 + c + T <= first_needed) continue;
             const float* rows = R_rows + (size_t) c * HCN;
-            if (relay_ != nullptr && R_rows != own_R_ && R_rows != relay_) {
+            // the step-9 v117 (GLM 5.3 followup1 §1.4d): the phase checkpoints -- cudaErrorIllegalAddress
+        // is STICKY, so the final sync's error is the first POLL, not necessarily the SITE; the
+        // first CHK line reporting 'illegal memory access' brackets the true faulting phase
+        // (relay copy / graph launch / final sync) and re-scopes the hunt if the fault is upstream.
+        { const cudaError_t c1 = cudaGetLastError();
+          basalt::log::raw("v117 CHK pre-relay rc=%d (%s)", (int) c1, cudaGetErrorString(c1)); }
+        if (relay_ != nullptr && R_rows != own_R_ && R_rows != relay_) {
                 if (blk0 < 0 || c + T > blk0 + kRelayRows) {
                     blk0 = c;
                     const int64_t nb = std::min<int64_t>(kRelayRows, n - c);
@@ -108,6 +114,8 @@ bool MtpDrafter::prefill_cur(const float* R_rows, const int32_t* next_tokens, in
                 return false;
             }
         }
+        { const cudaError_t c2 = cudaStreamQuery(cs_);   // the step-9 v117 CHK: post-launch, pre-sync
+          basalt::log::raw("v117 CHK post-launch rc=%d (%s)", (int) c2, cudaGetErrorString(c2)); }
         if (cudaStreamSynchronize(cs_) != cudaSuccess) {
             err = std::string("mtp prefill: ") + cudaGetErrorString(cudaGetLastError());
             return false;
