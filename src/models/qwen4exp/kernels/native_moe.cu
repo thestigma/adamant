@@ -320,7 +320,8 @@ void dec_moe_combine(const float* parts, const float* peer_rows_m, const float* 
                      const float* weights, const float* shared, float* output, int64_t n_embd, int64_t k, int n_tok,
                      const volatile uint32_t* peer_done_m, const volatile uint32_t* host_flag_m, uint32_t ring,
                      void* stream, bool dep, const volatile uint32_t* tag_done, const volatile uint32_t* cpu_done,
-                     unsigned* cpu_seen, const float* shared_gate, uint32_t* strip, const DmRing* ring_hdr) {
+                     unsigned* cpu_seen, const float* shared_gate, uint32_t* strip, const DmRing* ring_hdr,
+                     const unsigned* landed) {
     if (!stream || n_embd <= 0 || k < 1 || k > 15 || n_tok < 1 ||
         (cpu_done != nullptr && (dep || tag_done == nullptr || cpu_seen == nullptr)))
         throw std::invalid_argument("dec_moe_combine requires a stream, width, 1..15 experts, tokens");
