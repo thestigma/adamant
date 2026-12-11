@@ -572,7 +572,7 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
     // v105's slot[4] D2H re-check confirms the host view of the word; the failing reader
     // is ONLY the GPU's poll, and __ldg's cached read-only path is the one class the
     // engine's expert-row hot reads use at scale (the :128 native_moe twin names it)
-    while (!tier_wait(v = __ldg(stop)) && v != stop_value) {
+    while (!tier_wait(v = v101_ld_acquire_sys(stop)) && v != stop_value) {   // the step-9 v109b: both stop polls on ld.acquire.sys
         asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(tn));
         if (tn - tb > 60000000000ull) {   // 60 s (the step-9 probe): outlasts a cold first CPU-tier pool dispatch
             // the step-9 v85: the strip[57] witness MOVED before the aw-null branch --
