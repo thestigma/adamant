@@ -224,13 +224,12 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
         // (:107) on the SAME mapped page the engine's x_m/landed arrays prove GPU->GPU coherent;
         // the host->GPU direction is the broken one (n_cpu reads 0 in-kernel while the host dump
         // reads 80), which no sysmem variant (volatile/__ldcg/WC/Portable/retry) fixed.
-        // the step-9 5b1bbf90 static read: __ldcg (.cg = L1-only) never observes mode 1's PLAIN
-        // stores parked in L2 (:154's __ldcv comment names the same refresh class) -- the gate
-        // words need ld.acquire.gpu (the :359 landed-spin primitive) to hit the L2 line.
-        const bool cpu = hdr ? ld_acquire_gpu((const unsigned*) &ring_hdr->ring_counts[3]) > 0u
-                             : plan->counts[3] > 0;
-        pmark = !cpu && (hdr ? ld_acquire_gpu((const unsigned*) &ring_hdr->ring_counts[2]) > 0u
-                             : plan->counts[2] > 0);
+        // the step-9 a0d37a4e matrix: __ldcg (.cg = L1-only), ld.acquire.gpu on the int32_t word
+        // (u32 asm mnemonic -- a signed/unsigned PTX type mismatch) and n_cpu/n_peer/ring_counts
+        // all trail; the PLAIN volatile read is the idiom the host dump itself uses to see
+        // n_cpu = 80 (DmRing::n_cpu is already volatile-qualified -- drop the redundant cast).
+        const bool cpu = hdr ? ring_hdr->ring_counts[3] > 0 : plan->counts[3] > 0;
+        pmark = !cpu && (hdr ? ring_hdr->ring_counts[2] > 0 : plan->counts[2] > 0);
         // the step-9 a90fc15d proof: mode 1's :98-101 counts[0]/[2] stores land (strip[1] = 40 groups,
         // pmark = 33|0x40000000 needs counts[2] = 1) while counts[3] = s_ncpu stays 0 at the combine's
         // read -- and the :64 a.plan->counts[3] write is the SIDE stream's separate DmPlan (the ring
