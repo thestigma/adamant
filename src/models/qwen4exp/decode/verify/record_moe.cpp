@@ -105,6 +105,21 @@ bool Verifier::WindowRecorder::post(int64_t l) {
                 pf.ids = v_.ids_; pf.n_ids = n * (int) K; pf.n_expert = (int) g.n_expert; pf.ptab = v_.dm_->ptab0 + l * g.n_expert;
             }
         }
+        if (lz_next) {
+            cudaEventRecord(v_.lz_fork_, cs);
+            cudaStreamWaitEvent(v_.lz_s_, v_.lz_fork_, 0);
+            gdn_commit_lazy(lazy_args, v_.commit_ctl_,
+                            lazy_layer(l + 1) ? (int) (gdn_idx[(size_t) (l + 1)] - gdn_first) : 0,
+                            v_.dm_->tags ? v_.dm_->cseen : nullptr, ring, v_.lz_s_, v_.fin_blocks_, &pf,
+                            (uint32_t*) v_.dm_->m_strip);
+            cudaEventRecord(v_.lz_join_, v_.lz_s_);
+            lz_open = true;
+            lz_forked = true;   // the step-9 v2 shape (bisected: v4's fork-below-:189 fixes the
+                                 // 48-ring wedge but deterministically crashes mtp prefill at
+                                 // stream-sync -- v2 is the only cut proven cycle-free AND
+                                 // mtp-clean; it keeps word 41 = 32 until the v4 regression is
+                                 // root-caused)
+        }
         if (glue_on) {
             DmGlueArgs ga;
             ga.ids = v_.ids_; ga.ptab = v_.dm_->ptab0 + l * g.n_expert;
@@ -191,24 +206,6 @@ bool Verifier::WindowRecorder::post(int64_t l) {
                                   p_dst, p_counts + 1, cs);
         }
         moe_hit_add(parts_out, hit_out, p_dst, p_counts + 1, cap, N, cs);
-        // the step-9 cycle cut v4: the fork moves BELOW the m_flag_ wait (:189) and the
-        // ev_join_[l] wait (:194) -- the two cs_ nodes that each ordered combine(ring) behind
-        // an external producer (the CPU pool / the shared chain) while the commit(l+1) forked
-        // ABOVE them spun for a cseen(l+1) only combine(l+1) (behind them on cs_) can raise:
-        // combine(32) -> m_flag_/ev_join_ -> ... -> commit(33) -> cseen(33) -> combine(33) ->
-        // cs_ -> combine(32). Every commit input (ids_/ptab0/pf/cseen/commit_ctl_) is produced
-        // before this point, so the branch stays valid and both back-edges leave the cycle.
-        if (lz_next) {
-            cudaEventRecord(v_.lz_fork_, cs);
-            cudaStreamWaitEvent(v_.lz_s_, v_.lz_fork_, 0);
-            gdn_commit_lazy(lazy_args, v_.commit_ctl_,
-                            lazy_layer(l + 1) ? (int) (gdn_idx[(size_t) (l + 1)] - gdn_first) : 0,
-                            v_.dm_->tags ? v_.dm_->cseen : nullptr, ring, v_.lz_s_, v_.fin_blocks_, &pf,
-                            (uint32_t*) v_.dm_->m_strip);
-            cudaEventRecord(v_.lz_join_, v_.lz_s_);
-            lz_open = true;
-            lz_forked = true;
-        }
     }
     // the step-9 cycle cut (Qwen4Max round-5 §6 / Q-new-3): the ev_join_[l] wait orders cs_
     // (hence combine(l+1) and every later cs_ node) behind the shared chain, while the
