@@ -192,7 +192,11 @@ __global__ void __launch_bounds__(kDmThreads) dm_route_kernel(DmRouteArgs a) {
                     }
                     __nanosleep(32);
                 }
-                a.ring_m->ring_counts[3] = s_ncpu;
+                // the step-9: the *a.host_seq_m = a.ring store on the line below is the engine's
+                // PROVEN host->GPU mapped word (h_seq_ = 33/35 in every dump). Stamp counts[3]
+                // with the SAME volatile idiom -- the plain qualified-store (and __ldcg, WC,
+                // Portable, retry, mode-1 block-0) never reached the combine's read (e972e467).
+                *(volatile uint32_t*) &a.ring_m->ring_counts[3] = (uint32_t) s_ncpu;
             }
             __threadfence_system();
             // the peer's word: the ring, the tokens and whether it has entries (it fetches nothing otherwise)
