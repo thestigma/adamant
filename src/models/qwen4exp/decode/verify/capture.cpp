@@ -86,7 +86,7 @@ bool Verifier::capture(int T, std::string& err) {
     // missed the bat's `set`)
     if (s_dump_dir != nullptr) {
         char dpath[512];
-        snprintf(dpath, sizeof dpath, "%s/verify-T%d.dot", s_dump_dir);
+        snprintf(dpath, sizeof dpath, "%s/verify-T%d.dot", s_dump_dir, T);
         cudaGraphDebugDotPrint(graph, dpath, cudaGraphDebugDotFlagsVerbose);
         cudaGetLastError();   // a print failure must never fail the capture
     }
