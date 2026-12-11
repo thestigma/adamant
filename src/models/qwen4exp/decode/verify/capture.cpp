@@ -78,6 +78,15 @@ bool Verifier::capture(int T, std::string& err) {
         err = std::string("verify: end capture: ") + cudaGetErrorString(ce);
         return false;
     }
+    // the step-9 GLM round-5 §6: env-gated graph topology dump -- the load-time T=1..8 window
+    // captures ARE the wedged request's graphs, so these .dot files name the ev_join_/lz_fork_
+    // node dependencies statically (cudaEventQuery at abort proved the live probe perturbs).
+    if (const char* dir = getenv("BASALT_GRAPH_DUMP_DIR")) {
+        char dpath[512];
+        snprintf(dpath, sizeof dpath, "%s%cverify-T%d.dot", dir, '\', T);
+        cudaGraphDebugDotPrint(graph, dpath, cudaGraphDebugDotFlagsVerbose);
+        cudaGetLastError();   // a print failure must never fail the capture
+    }
     const bool updated = exec_t != nullptr && stale_t;
     const cudaError_t ie = place_graph(exec_t, stale_t, graph, cudaGraphInstantiateFlagUseNodePriority) ? cudaSuccess : cudaGetLastError();
     cudaGraphDestroy(graph);
