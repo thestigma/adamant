@@ -35,7 +35,11 @@ inline bool mapped(size_t bytes, void** h, void** d, unsigned flags = 0) {
     // flag; 8aec1f5d was clean without it) -- the engine's __ldcv/__ldcg vector reads of the
     // mapped h_xq/h_ymiss rows appear incompatible with WriteCombined pages on this driver.
     // Host->device freshness must come from a different mechanism (see progress log next steps).
-    if (cudaHostAlloc(h, bytes, cudaHostAllocMapped | (peer_portable() ? cudaHostAllocPortable : 0) | flags) != cudaSuccess) return false;
+    // the step-9 E7 final leg: force cudaHostAllocPortable on EVERY mapped page (solo lane too --
+    // peer_portable() is false here). The bisect matrix (cached -> kind 32; WC -> ring-1 illegal;
+    // spin-removed -> kind 32) leaves host->device coherence of the cached page as the only
+    // standing explanation for n_cpu reading 0 in-kernel while the host dump shows 80.
+    if (cudaHostAlloc(h, bytes, cudaHostAllocMapped | cudaHostAllocPortable | flags) != cudaSuccess) return false;
     std::memset(*h, 0, bytes);
     return cudaHostGetDevicePointer(d, *h, 0) == cudaSuccess;
 }
