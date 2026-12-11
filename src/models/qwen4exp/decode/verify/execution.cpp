@@ -179,12 +179,11 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
         err = std::string("verify: launch: ") + cudaGetErrorString(le);
         return false;
     }
-    lz_forked_ = lz_pending_;   // the step-9 v23b graph-dump cut: a pending lazy commit is
-                                 // forked at the last lazy layer's post() (:104, ABOVE the
-                                 // ev_join_[l] join), so the flag is DERIVED here -- no store
-                                 // inside any captured region (the v1-v22 'T=1 unjoined work'
-                                 // constant survived every guard placement but not a manual
-                                 // lz_forked_ store from the capture body)
+    lz_forked_ = false;   // the step-9 v24: PER-CAPTURE flag -- the :216 observation site
+                           // sets it during THIS window's recording (the v23b derivation from
+                           // the window-level lz_pending_ was stale: the T=1 capture itself
+                           // forks at :104 ('first lazy layer 1'), making a later T>=2 window
+                           // skip its own :54 join -> 'capturing stream has unjoined work')
     lz_pending_ = false;   // the window applies the lazy layers (lazy_on) before their GDN kernels
     lz_forked_ = false;   // the step-9 graph-dump cut: fresh window, no lazy fork recorded yet
     // a sampled or penalized request's head sampling queued behind the window now, not after a sync

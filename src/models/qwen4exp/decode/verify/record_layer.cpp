@@ -213,12 +213,16 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
         dec_moe_mix_publish(v_.xq_, v_.mixed_, n, (int) N, v_.gs_m_xq_ + (size_t) r * v_.dm_->xq_stride,
                             v_.gs_m_x_ + (size_t) r * v_.dm_->x_stride, v_.dm_->m_w + 48, (uint32_t) (r + 1), gs_split, cs);
     }
-    if (lz_open) {   // the step-9 v23b: pre-cut shape (wait + lz_open=false) -- the fork
-                     // flag is DERIVED at the per-window reset from lz_pending_; NO store to
-                     // lz_forked_ happens inside any captured region (the v1-v22 'T=1
-                     // unjoined work' constant survived every guard placement but not a
-                     // manual store from the capture body)
-        cudaStreamWaitEvent(cs, v_.lz_join_, 0);
+    if (lz_open) {   // the step-9 v25 graph-dump cut: THIS is the cycle's back-edge (the
+                     // first pre() after the :104 fork waits on lz_join_, which the commit
+                     // (gdn_commit_layers_dyn, commit.dot node 4) only reaches after
+                     // cseen(33) -- raised by the ring-33 combine that sits BEHIND this wait
+                     // in cs_ order: combine(33) <- ... <- commit_finish <- lz_join_ <-
+                     // commit(33) <- cseen(33) <- combine(33), edge-by-edge in the dumps).
+                     // Skip the wait and name the shape; the run()-tail join (record.cpp:54)
+                     // stays pre-cut (the 10:13/10:18 'unjoined work' would return if it
+                     // were guarded too -- the :44/record/retry pre-cut shapes are sacred)
+        v_.lz_forked_ = true;
         lz_open = false;
     }
     float* xm = v_.mixed_;
