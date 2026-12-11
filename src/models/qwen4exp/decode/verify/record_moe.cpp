@@ -117,6 +117,19 @@ bool Verifier::WindowRecorder::post(int64_t l) {
             cudaStreamWaitEvent(v_.lz_s_, v_.lz_fork_, 0);
             gdn_commit_lazy(lazy_args, v_.commit_ctl_,
                             lazy_layer(l + 1) ? (int) (gdn_idx[(size_t) (l + 1)] - gdn_first) : 0,
+                            // the step-9 v69: pass the HOST view (h_cseen) as the commit's
+                            // stop pointer -- v68 proved word 64 of the proven m_strip page
+                            // still dumps cseen=0, so the remaining question is whether the
+                            // GPU's cudaHostGetDevicePointer alias and the host's direct
+                            // address (the D2H dump + dm_note's release path) behave as one
+                            // word on this driver; the kernels' volatile/mapped reads accept
+                            // the host pointer on Windows (unified addressing)
+                            // the step-9 v70 (correcting v69's flaw: the combine writes
+                            // d->cseen, so the commit must poll the SAME pointer value --
+                            // v68 already put both aliases on the proven m_strip page at
+                            // word 64; this reverts the host-view swap and keeps v68's
+                            // single-page placement, with the v66 dual-writer + v55
+                            // volatile reader all on the one proven-landing word
                             v_.dm_->tags ? v_.dm_->cseen : nullptr, ring, v_.lz_s_, v_.fin_blocks_, &pf,
                             (uint32_t*) v_.dm_->m_strip);
             cudaEventRecord(v_.lz_join_, v_.lz_s_);

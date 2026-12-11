@@ -441,6 +441,11 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
     if (strip) {
         *(volatile uint32_t*) (strip + 24) = (uint32_t) (uintptr_t) stop;   // words 16-23 = the :148 E4 scratch slot!
         *(volatile uint32_t*) (strip + 25) = (uint32_t) ((uintptr_t) stop >> 32);
+        // the step-9 v70: the COMBINE's own view of the same pointer (words 52/53 vs the
+        // launcher's strip[24/25]) -- if the two witnesses differ, the recorder and the
+        // kernel see different addresses for one expression (the 69d8c441 tail-arg class)
+        if (strip)
+            *(volatile uint32_t*) (strip + 52) = (uint32_t) (uintptr_t) stop;
     }
     for (;;) {
         if (lead) {
