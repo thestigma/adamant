@@ -8,6 +8,8 @@
 
 #include <string>
 
+#include <cuda_runtime.h>   // the step-9 v119: cudaError_t/cudaEvent_t for the ev_query registry
+
 namespace basalt::kernels {
 
 /// who timed out (the code's bits 56..62)
