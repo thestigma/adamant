@@ -741,7 +741,6 @@ private:
     cudaStream_t lz_s_ = nullptr;
     cudaEvent_t lz_fork_ = nullptr, lz_join_ = nullptr;
     bool lz_pending_ = false;                       ///< a commit whose lazy layers no window has applied yet
-
     bool finisher_on() const;                        ///< solo windows start with the finisher
     bool lazy_on() const;                            ///< the GDN layers after the first are committed lazily
     bool commit_begun() const;                       ///< the begin kernel of the last async commit has run

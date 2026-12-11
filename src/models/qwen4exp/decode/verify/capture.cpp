@@ -45,10 +45,16 @@ bool Verifier::capture(int T, std::string& err) {
     if (exec_t != nullptr && !stale_t) return true;
     const bool pdl_try = basalt::kernels::pdl_requested() && !pdl_off_;
     // a window that does not capture or instantiate with programmatic dependent launch is captured again without it
-    // the step-9 v40: the retry_plain LAMBDA is gone (its [&, T] closure frame is the last
-    // unremoved delta vs the 09:15 green capture path -- the flag-dead v39 proved the
-    // inlined retry statements behave identically); each failure site destroys the parent's
-    // graph then retries in a fresh frame, no closure allocated on the capturing thread
+    auto retry_plain = [&](const std::string& why) {
+        basalt::log::warn("basalt verify", "the %d-token window failed with programmatic dependent launch (%s): capturing it without", T,
+                     why.c_str());
+        (void) cudaGetLastError();
+        pdl_off_ = true;
+        if (exec_t != nullptr) cudaGraphExecDestroy(exec_t);
+        exec_t = nullptr;
+        stale_t = false;
+        return capture(T, err);
+    };
     if (cudaStreamBeginCapture(cs_, cudaStreamCaptureModeThreadLocal) != cudaSuccess) {
         err = "verify: begin capture failed";
         return false;
@@ -63,32 +69,12 @@ bool Verifier::capture(int T, std::string& err) {
     const cudaError_t ce = cudaStreamEndCapture(cs_, &graph);
     if (!ok) {
         if (graph) cudaGraphDestroy(graph);
-        if (pdl_try) {
-            basalt::log::warn("basalt verify", "the %d-token window failed with programmatic dependent launch (%s): capturing it without", T,
-                         rerr.c_str());
-            (void) cudaGetLastError();
-            pdl_off_ = true;
-            if (exec_t != nullptr) cudaGraphExecDestroy(exec_t);
-            exec_t = nullptr;
-            stale_t = false;
-            return capture(T, err);   // v40: flag-only retry, NO lambda closure, graph
-                                       // already destroyed (no nested BeginCapture)
-        }
+        if (pdl_try) return retry_plain(rerr);
         err = rerr;
         return false;
     }
     if (ce != cudaSuccess) {
-        if (pdl_try) {
-            basalt::log::warn("basalt verify", "the %d-token window failed with programmatic dependent launch (%s): capturing it without", T,
-                         cudaGetErrorString(ce));
-            (void) cudaGetLastError();
-            pdl_off_ = true;
-            if (graph) cudaGraphDestroy(graph);
-            if (exec_t != nullptr) cudaGraphExecDestroy(exec_t);
-            exec_t = nullptr;
-            stale_t = false;
-            return capture(T, err);   // v40: flag-only retry
-        }
+        if (pdl_try) return retry_plain(cudaGetErrorString(ce));
         err = std::string("verify: end capture: ") + cudaGetErrorString(ce);
         return false;
     }
@@ -96,16 +82,7 @@ bool Verifier::capture(int T, std::string& err) {
     const cudaError_t ie = place_graph(exec_t, stale_t, graph, cudaGraphInstantiateFlagUseNodePriority) ? cudaSuccess : cudaGetLastError();
     cudaGraphDestroy(graph);
     if (ie != cudaSuccess) {
-        if (pdl_try) {
-            basalt::log::warn("basalt verify", "the %d-token window failed with programmatic dependent launch (%s): capturing it without", T,
-                         cudaGetErrorString(ie));
-            (void) cudaGetLastError();
-            pdl_off_ = true;
-            if (exec_t != nullptr) cudaGraphExecDestroy(exec_t);
-            exec_t = nullptr;
-            stale_t = false;
-            return capture(T, err);   // v40: inline retry (the graph was destroyed above)
-        }
+        if (pdl_try) return retry_plain(cudaGetErrorString(ie));
         err = std::string("verify: instantiate: ") + cudaGetErrorString(ie);
         return false;
     }

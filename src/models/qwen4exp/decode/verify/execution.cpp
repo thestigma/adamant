@@ -180,9 +180,6 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
         return false;
     }
     lz_pending_ = false;   // the window applies the lazy layers (lazy_on) before their GDN kernels
-    // v41: the lz_forked_ MEMBER is gone (its existence shifted the Verifier layout -- the
-    // last delta vs the 09:15 green run; the flag-dead v39/v40 code path was otherwise
-    // provably identical and still failed at T=1)
     // a sampled or penalized request's head sampling queued behind the window now, not after a sync
     const bool sampled = !sampling_.greedy && sampling_.temperature > 0.0f;
     const bool biased = sampling_.logit_bias != nullptr;
