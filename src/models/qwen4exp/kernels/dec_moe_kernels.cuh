@@ -99,16 +99,11 @@ __global__ void __launch_bounds__(kDmThreads) dm_route_kernel(DmRouteArgs a) {
             p->counts[1] = s_ne;
             p->counts[2] = npeers;
             p->counts[3] = s_ncpu;
-            // the step-9 gate source: publish s_ncpu through the landed[] per-ring device word
-            // (the same array mode 2's :359 dm_ld_acquire spin proves GPU-visible before the
-            // doorbell) -- the combine's cpu gate reads landed[ring] instead of the racing
-            // DmPlan::counts[3] / mapped-sysmem n_cpu, neither of which reaches the GPU view
-            // in time on this WDDM driver (the strip[1]=40 vs strip[2]=32|pmark split proves
-            // counts[0]/[2] land while counts[3] does not).
-            if (a.landed != nullptr) {
-                unsigned v = (unsigned) s_ncpu;
-                asm volatile("st.release.gpu.global.u32 [%0], %1;" ::"l"(a.landed + a.ring), "r"(v) : "memory");
-            }
+            // (the step-9: a.landed is not on DmRouteArgs -- the ring_counts[3] mirror above IS
+            // the per-ring device-visible word: GPU-written by mode 1, GPU-read by the combine.
+            // Only the host->GPU direction is broken on this WDDM driver (n_cpu = 0 in-kernel
+            // while the host dump reads 80); GPU->GPU on the same mapped page is the engine's
+            // proven x_m/landed path.)
         }
         if (tid == 0 && pub) {
             DmRing* r = a.ring_m;

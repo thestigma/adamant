@@ -220,10 +220,14 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
         // bounded retry) and the side-stream DmPlan::counts[3] all demonstrably trail the
         // combine's read on this WDDM driver (strip[2] = 32|pmark while the host dump reads
         // n_cpu = 80). The ring is <= rings-1, inside the (rings+1)-word allocation.
-        const bool cpu = landed != nullptr ? dm_ld_acquire_gpu(landed + ring) > 0u
-                                           : (hdr ? ring_hdr->n_cpu > 0 : plan->counts[3] > 0);
-        pmark = !cpu && (landed != nullptr ? plan->counts[2] > 0
-                                           : (hdr ? ring_hdr->n_peer > 0 : plan->counts[2] > 0));
+        // the step-9 gate: ring_hdr->ring_counts[3] -- the per-ring mirror mode 1's block writes
+        // (:107) on the SAME mapped page the engine's x_m/landed arrays prove GPU->GPU coherent;
+        // the host->GPU direction is the broken one (n_cpu reads 0 in-kernel while the host dump
+        // reads 80), which no sysmem variant (volatile/__ldcg/WC/Portable/retry) fixed.
+        const bool cpu = hdr ? __ldcg((const unsigned int*) &ring_hdr->ring_counts[3]) > 0u
+                             : plan->counts[3] > 0;
+        pmark = !cpu && (hdr ? __ldcg((const unsigned int*) &ring_hdr->ring_counts[2]) > 0u
+                             : plan->counts[2] > 0);
         // the step-9 a90fc15d proof: mode 1's :98-101 counts[0]/[2] stores land (strip[1] = 40 groups,
         // pmark = 33|0x40000000 needs counts[2] = 1) while counts[3] = s_ncpu stays 0 at the combine's
         // read -- and the :64 a.plan->counts[3] write is the SIDE stream's separate DmPlan (the ring
