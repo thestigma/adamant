@@ -53,6 +53,12 @@ std::string released_note(bool drained) {
 }
 
 bool Verifier::release_gpu_waits(int timeout_ms) {
+    // the step-9 v89: the v74 witnesses RE-ADDED (the v74/v88 edits were silently lost in
+    // the v75-v88 churn -- every '53/54/55=0 => the release never ran' inference was an
+    // artifact of a store that never existed): 53=entry (above every early gate),
+    // 54=after wait_abort_release, 55=first StreamQuery verdict (0=ready, 1=not-ready)
+    if (h_strip_ != nullptr)
+        *(volatile uint32_t*) (h_strip_ + 53) = 0x03500000u | 1u;
     released_.store(true);
     // the words the spin kernels read (wait_flag_ge, wait_flag_ge_or) are mapped host memory, so a store here reaches
     // them with no API call; UINT32_MAX is past every ring.  (The skip words are device memory, but wait_flag_ge_or
@@ -64,6 +70,8 @@ bool Verifier::release_gpu_waits(int timeout_ms) {
         *(volatile uint32_t*) (h_flag_ + 12) = UINT32_MAX;   // the hand-off a later stage's graph waits for
     }
     basalt::kernels::wait_abort_release();   // the bounded device waits (mid chain, commit finisher) fall through
+    if (h_strip_ != nullptr)
+        *(volatile uint32_t*) (h_strip_ + 54) = 0x03600000u | 1u;   // v89: the release arms ran
     if (dm_ != nullptr) {   // the peer window stops at its next ring; CUDA0's waits on it pass
         *(volatile uint32_t*) (dm_->h_w + 0) = UINT32_MAX;
         *(volatile uint32_t*) (dm_->h_w + 16) = UINT32_MAX;
@@ -87,6 +95,9 @@ bool Verifier::release_gpu_waits(int timeout_ms) {
     const Clock::time_point t0 = Clock::now();
     for (cudaStream_t s : {cs_}) {
         if (s == nullptr) continue;
+        if (h_strip_ != nullptr)   // v89: the FIRST query's verdict before the drain loop
+            *(volatile uint32_t*) (h_strip_ + 55) =
+                0x03700000u | (cudaStreamQuery(s) == cudaErrorNotReady ? 1u : 0u);
         if (timeout_ms == 0) return false;   // the step-9 v87: the words-only arm (53/54/55 name the path; the 5 s drain stays the watchdog's job)
         while (cudaStreamQuery(s) == cudaErrorNotReady) {
             if (ms_since(t0) > timeout_ms) {
