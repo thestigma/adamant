@@ -267,7 +267,10 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
         if (cseen_site2 && blockIdx.x == 0 && blockIdx.y == 0 && threadIdx.x == 0 &&
             *(const volatile uint32_t*) (cseen_site2 + 36) == 0u)
             *(volatile uint32_t*) (cseen_site2 + 36) = lnd_acq | 0x02400000u;   // the step-9: STICKY
-        const bool cpu = (lnd_acq >= ring) ||
+        // the step-9 ed580890 proof: strip[31] = 32 and strip[36] = 0x02400020 from ring 32's
+        // OWN kernel (strip[2] = 32|site4) -- (lnd_acq >= ring) = (32 >= 32) evaluates FALSE in
+        // codegen. The magnitude IS the arrival (landed[ring] stores the ring number): OR it.
+        const bool cpu = (lnd_acq != 0u) ||
                          (landed && __ldcv((const unsigned int*) (landed + ring)) >= ring) ||
                          __ldcv((const unsigned int*) &plan->counts[3]) > 0u ||
                          (hdr && ring_hdr->n_cpu > 0) || (hdr && ring_hdr->ring_counts[3] > 0);
