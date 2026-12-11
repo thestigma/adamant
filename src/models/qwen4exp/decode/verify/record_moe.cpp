@@ -265,8 +265,19 @@ bool Verifier::WindowRecorder::post(int64_t l) {
         // cut, so the ring fork's own cs_ anchor (record_layer.cpp:446 records
         // ev_ring_join_ on ring_hi_; ringJ=- in every L1 matrix) drops for the forking
         // window while :216 keeps lz_join_ joined for EndCapture
-        if (ring_fork) cudaStreamWaitEvent(cs, v_.ev_ring_join_, 0);   // v92: pre-cut (v91's 14:46 'unjoined work' re-proves this cs_ wait is a MANDATORY EndCapture join on every shape: :216, :54 and :240 leave exactly one legal cut -- the :54 tail -- which v46/v49/v72b/v83/v90 all wedge with; the captured graph's cycle has no legal single-edge removal)
+        if (ring_fork) cudaStreamWaitEvent(cs, v_.ev_ring_join_, 0);   // v92: pre-cut
     }
+    // the step-9 v111 (GLM 5.3 round-6 §3/§6.1): the ev_ring_join_ wait sits INSIDE the
+    // :250 'if (!lz_forked && ...)' block, so on FORKING layers (lz_forked set at :148)
+    // BOTH the :252 ev_join_ and the :266 ev_ring_join_ waits are skipped -- dropping the
+    // ordering edge that puts cs_ behind ring_hi_'s mode-2 route header writes. The
+    // WAITC gate's ring_hdr->n_cpu/ring_counts[3] reads then race the route store: the
+    // '4dcc6b34/a90fc15d GPU reads 0 / host dump reads 80' family = a self-inflicted data
+    // race, not WDDM incoherence -- and a correctness bug (wrong gate on running rings).
+    // Restore the join on the forking shape too: ring_hi_'s route(l+1) is recorded in
+    // pre(l+1) -- ABOVE the :119 fork -- so this adds no cycle; v91's 'unjoined work'
+    // died on the :216-MID skip, not on this edge, and :216 stays pre-cut (v109d).
+    if (ring_fork && lz_forked && !v_.prof_on_) cudaStreamWaitEvent(cs, v_.ev_ring_join_, 0);
     if (dm) {
         // the combine polls the peers' rows themselves (with further peers always: the wait counts one done word);
         // one peer's done word also ends the poll, but with further peers only a release does (word 60).  Without
