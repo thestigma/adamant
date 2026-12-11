@@ -1,5 +1,6 @@
 // src/models/qwen4exp/decode/kv_arena.cpp - the elastic KV pools.  Read the header first.
 #include "basalt/core/device_copy.hpp"
+#include "basalt/log.hpp"   // the step-9 v125c: ::basalt::log::raw for the mapping journal (the include-miss class, 4th occurrence)
 #include "basalt/models/qwen4exp/decode/kv_arena.hpp"
 #include "basalt/core/vmm.hpp"
 
