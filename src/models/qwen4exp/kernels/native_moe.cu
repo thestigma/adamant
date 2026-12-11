@@ -261,7 +261,7 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
         // the step-9 22e27350 round: the word-30/31 __ldcv witnesses land 32 while cpu stays
         // false -- the last untested read class on this word: ld.acquire.gpu (the :359
         // dm_ld_acquire primitive mode 2's spin trusts every layer). Word 36 = its value.
-        const unsigned lnd_acq = landed ? ld_acquire_gpu(landed + ring) : 0xFFFFFFFFu;
+        const unsigned lnd_acq = landed ? ld_acquire_gpu((const unsigned int*) (landed + ring)) : 0xFFFFFFFFu;
         if (cseen_site2 && blockIdx.x == 0 && blockIdx.y == 0 && threadIdx.x == 0)
             *(volatile uint32_t*) (cseen_site2 + 36) = lnd_acq | 0x02400000u;
         const bool cpu = (lnd_acq >= ring) ||
