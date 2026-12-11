@@ -439,8 +439,8 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
     // nullptr means the stop guard skipped every write; non-null means the writes land on
     // the page the dump reads.
     if (strip) {
-        *(volatile uint32_t*) (strip + 16) = (uint32_t) (uintptr_t) stop;
-        *(volatile uint32_t*) (strip + 17) = (uint32_t) ((uintptr_t) stop >> 32);
+        *(volatile uint32_t*) (strip + 24) = (uint32_t) (uintptr_t) stop;   // words 16-23 = the :148 E4 scratch slot!
+        *(volatile uint32_t*) (strip + 25) = (uint32_t) ((uintptr_t) stop >> 32);
     }
     for (;;) {
         if (lead) {

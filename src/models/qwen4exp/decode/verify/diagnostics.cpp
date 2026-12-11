@@ -130,7 +130,7 @@ std::string Verifier::dm_note() const {
         s += " strip";
         // the step-9 progress strip (Qwen4Max 6.5: explicit null guard; E2/E3: all 10 words -- site 7
         // total, sites 8/9 the WAITC entry/poll-passed discriminators, 16..19 the pinned plan read).
-        for (int i = 0; i < 16 && d->h_strip != nullptr; ++i) s += " " + std::to_string(rd((const uint32_t*) d->h_strip + i));   // the step-9: words 10-13 = the late-check gate inputs
+        for (int i = 0; i < 33 && d->h_strip != nullptr; ++i)   // the step-9: 16-23 = the :148 E4 scratch, 24+ = the relocated witnesses s += " " + std::to_string(rd((const uint32_t*) d->h_strip + i));   // the step-9: words 10-13 = the late-check gate inputs
     const unsigned long long ac = basalt::kernels::wait_abort_code();
     if (ac != 0ull) s += ", abort " + basalt::kernels::wait_abort_text(ac);
     // the step-9 §3.2 revival: the E1 device-plan dump over a FRESH non-blocking stream -- the legacy/default

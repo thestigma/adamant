@@ -241,10 +241,10 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
         // reads 0 when the entry decides cpu=false (the same __ldcv class, at the earlier time).
         if (cseen_site2 && blockIdx.x == 0 && blockIdx.y == 0 && threadIdx.x == 0) {   // the
         // step-9: cseen_site2 IS the strip base in this scope (the :198 site-2 idiom)
-            *(volatile uint32_t*) (cseen_site2 + 18) = (uint32_t) plan->counts[3] | 0x01200000u;
-            *(volatile uint32_t*) (cseen_site2 + 19) = (uint32_t) plan->counts[2] | 0x01300000u;
-            *(volatile uint32_t*) (cseen_site2 + 20) = (landed ? __ldcv((const unsigned*) (landed + ring)) : 0xFFFFFFFFu) | 0x01400000u;
-            *(volatile uint32_t*) (cseen_site2 + 21) = ring | 0x01500000u;
+            *(volatile uint32_t*) (cseen_site2 + 28) = (uint32_t) plan->counts[3] | 0x01C00000u;
+            *(volatile uint32_t*) (cseen_site2 + 29) = (uint32_t) plan->counts[2] | 0x01D00000u;
+            *(volatile uint32_t*) (cseen_site2 + 30) = (landed ? __ldcv((const unsigned*) (landed + ring)) : 0xFFFFFFFFu) | 0x01E00000u;
+            *(volatile uint32_t*) (cseen_site2 + 31) = ring | 0x01F00000u;
         }
         const bool cpu = (landed && __ldcv((const unsigned*) (landed + ring)) >= ring) ||
                          __ldcv((const unsigned int*) &plan->counts[3]) > 0u ||
@@ -302,7 +302,7 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
                          (landed && __ldcv((const unsigned*) (landed + ring)) >= ring))) {
                 st_release_gpu(cpu_seen, ring | 0x80000000u);
                 if (cseen_site2)
-                    *(volatile uint32_t*) (cseen_site2 + 16) = ring | 0x01000000u;   // witness: late gate
+                    *(volatile uint32_t*) (cseen_site2 + 32) = ring | 0x02000000u;   // witness: late gate
                 while ((wv = *(const volatile uint32_t*) cpu_done) < ring) __nanosleep(64);
                 if (cseen_site2)
                     *(volatile uint32_t*) (cseen_site2 + 9) = wv | 0x00900000u;
@@ -384,8 +384,8 @@ void dec_moe_combine(const float* parts, const float* peer_rows_m, const float* 
     // LAUNCHER's own view of the two pointers (host writes; the strip[4] class proves they land)
     // to separate "the recorder passed nullptr" from "cudaLaunchKernelEx dropped the tail args".
     if (strip) {
-        *(volatile uint32_t*) (strip + 14) = (uint32_t) (uintptr_t) ring_hdr;   // low 32 bits
-        *(volatile uint32_t*) (strip + 15) = (uint32_t) ((uintptr_t) ring_hdr >> 32);
+        *(volatile uint32_t*) (strip + 26) = (uint32_t) (uintptr_t) ring_hdr;   // low 32 bits (16-23 = the E4 scratch!)
+        *(volatile uint32_t*) (strip + 27) = (uint32_t) ((uintptr_t) ring_hdr >> 32);
     }
     if (!stream || n_embd <= 0 || k < 1 || k > 15 || n_tok < 1 ||
         (cpu_done != nullptr && (dep || tag_done == nullptr || cpu_seen == nullptr)))
