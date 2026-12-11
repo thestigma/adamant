@@ -106,8 +106,17 @@ bool Verifier::WindowRecorder::post(int64_t l) {
             }
         }
         if (lz_next) {
-            cudaEventRecord(v_.lz_fork_, cs);
-            cudaStreamWaitEvent(v_.lz_s_, v_.lz_fork_, 0);
+            // the step-9 v46 graph-dump cut: fork lz_s_ on the SAME ev_join_[l] edge the
+            // pre() sites wait (record_layer.cpp:216/record.cpp:44 record it at the post()
+            // tail, above this branch) instead of a dedicated lz_fork_ event -- the dump
+            // chain (combine(33) <- ... <- commit_finish <- commit(33)@lz_s_ <-
+            // wait_event(lz_fork_)@:104 <- cseen(33) <- combine(33)) is broken at the
+            // fork edge itself: lz_s_ now starts at ev_join_[l], which the graph-dump
+            // proves is ABOVE the combine's transitive cs_ predecessors (hop 9: rec_kernel
+            // -> gdn -> ... -> combine), so the commit's cseen wait no longer closes a
+            // cycle through cs_'s own tail. The :104 branch order stays pre-cut otherwise.
+            cudaEventRecord(v_.ev_join_[(size_t) (l - v_.lb_)], cs);
+            cudaStreamWaitEvent(v_.lz_s_, v_.ev_join_[(size_t) (l - v_.lb_)], 0);
             gdn_commit_lazy(lazy_args, v_.commit_ctl_,
                             lazy_layer(l + 1) ? (int) (gdn_idx[(size_t) (l + 1)] - gdn_first) : 0,
                             v_.dm_->tags ? v_.dm_->cseen : nullptr, ring, v_.lz_s_, v_.fin_blocks_, &pf,
