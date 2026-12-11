@@ -287,8 +287,10 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
         // booleans themselves (words 33/34).
         if (cseen_site2 && blockIdx.x == 0 && blockIdx.y == 0 && threadIdx.x == 0 &&
             *(const volatile uint32_t*) (cseen_site2 + 34) == 0u) {   // the step-9: STICKY
-            __stcg(cseen_site2 + 33, (cpu ? 1u : 0u) | 0x02100000u);   // the step-9: __stcg = the
-            __stcg(cseen_site2 + 34, (pmark ? 1u : 0u) | 0x02200000u);   // __ldcg write twin
+            // the step-9 b1598911 proof: words 36/37 = 32/32 (both landed reads) with word 33 =
+            // 0 (cpu false) is logically impossible -- witness the RAW OPERANDS, not the bool.
+            __stcg(cseen_site2 + 33, lnd_early | 0x02100000u);
+            __stcg(cseen_site2 + 34, lnd_acq | 0x02200000u);
         }
         // the step-9 a90fc15d proof: mode 1's :98-101 counts[0]/[2] stores land (strip[1] = 40 groups,
         // pmark = 33|0x40000000 needs counts[2] = 1) while counts[3] = s_ncpu stays 0 at the combine's
