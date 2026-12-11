@@ -276,12 +276,24 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
         // the step-9 ed580890 proof: strip[31] = 32 and strip[36] = 0x02400020 from ring 32's
         // OWN kernel (strip[2] = 32|site4) -- (lnd_acq >= ring) = (32 >= 32) evaluates FALSE in
         // codegen. The magnitude IS the arrival (landed[ring] stores the ring number): OR it.
-        const bool cpu = (lnd_early != 0u) || (lnd_acq != 0u) ||
-                         (landed && __ldcv((const unsigned int*) (landed + ring)) >= ring) ||
-                         __ldcv((const unsigned int*) &plan->counts[3]) > 0u ||
-                         (hdr && ring_hdr->n_cpu > 0) || (hdr && ring_hdr->ring_counts[3] > 0);
-        pmark = !cpu && (__ldcv((const unsigned int*) &plan->counts[2]) > 0u ||
-                         (hdr && ring_hdr->n_peer > 0) || (hdr && ring_hdr->ring_counts[2] > 0));
+        // the step-9 2a2b5001 proof: words 33/34 carry the RAW magnitudes (32/32, they land)
+        // while strip[2] = 32|site4 proves the SAME kernel evaluated cpu=false && pmark=false
+        // -- the bool expression itself is miscompiled. Evaluate it stepwise through volatile
+        // temporaries (word 38 = the cpu term's own truth) and OR the terms explicitly.
+        volatile bool v_cpu = (lnd_early != 0u);
+        v_cpu = v_cpu || (lnd_acq != 0u);
+        v_cpu = v_cpu || (landed && __ldcv((const unsigned int*) (landed + ring)) >= ring);
+        v_cpu = v_cpu || (__ldcv((const unsigned int*) &plan->counts[3]) > 0u);
+        v_cpu = v_cpu || (hdr && ring_hdr->n_cpu > 0);
+        v_cpu = v_cpu || (hdr && ring_hdr->ring_counts[3] > 0);
+        const bool cpu = v_cpu;
+        volatile bool v_pm = (__ldcv((const unsigned int*) &plan->counts[2]) > 0u);
+        v_pm = v_pm || (hdr && ring_hdr->n_peer > 0);
+        v_pm = v_pm || (hdr && ring_hdr->ring_counts[2] > 0);
+        pmark = !cpu && v_pm;
+        if (cseen_site2 && blockIdx.x == 0 && blockIdx.y == 0 && threadIdx.x == 0 &&
+            __ldcv((const unsigned int*) (cseen_site2 + 38)) == 0u)
+            __stcg(cseen_site2 + 38, (cpu ? 1u : 0u) | 0x02600000u);   // the step-9: the volatile-evaluated bool
         // the step-9 7c6d5143 proof: the word-30 witness uses the IDENTICAL __ldcv expression
         // as the gate and lands 32 -- yet strip[2] = 32|site4 says cpu = false. Witness the
         // booleans themselves (words 33/34).
