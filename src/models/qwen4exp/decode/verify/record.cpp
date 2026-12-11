@@ -27,6 +27,16 @@ using namespace verify_detail;
 // The stream is ordered pre(0) | post(0) pre(1) | post(1) pre(2) | ...: each layer's mixer and router, then its
 // experts and combine, with the next layer's mixer launched behind them.
 bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
+    // the step-9 v17: a DISCARDED PDL capture (retry_plain) may leave lz_fork_/lz_join_ with
+    // a pending recorded-edge state in the driver, and the NEXT window's EndCapture then
+    // reports 'capturing stream has unjoined work' even at T=1 (where the lazy branch never
+    // runs) -- the v1-v16 constant. Re-arm BOTH events on cs_ OUTSIDE any capture (this runs
+    // before BeginCapture at capture.cpp:58): a fresh Record clears the pending state, so
+    // every window starts from clean events regardless of what the previous capture threw
+    // away. (The 09:15 green run never hit this because nothing read lz_forked_ -- the cut's
+    // pre() skips are the first code to depend on a pristine cross-capture event state.)
+    if (lz_fork_) cudaEventRecord(lz_fork_, cs_);
+    if (lz_join_) cudaEventRecord(lz_join_, cs_);
     WindowRecorder recorder(*this, T, cs, err);
     return recorder.run();
 }

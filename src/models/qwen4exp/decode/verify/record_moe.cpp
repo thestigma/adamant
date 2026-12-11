@@ -119,12 +119,14 @@ bool Verifier::WindowRecorder::post(int64_t l) {
             // never receive its cs_ wait INSIDE this graph: 'capturing stream has unjoined
             // work' (the 09:19-09:32 shape). The commit's completion edge is the post()
             // ev_join_[l] join this fork sits above (graph-dump §6).
+            // the step-9 v16: skip the lz_join_ RECORD when the pre() guards will skip its
+            // wait (the 09:19-09:50 'unjoined work' survives every flag/fork ordering, so
+            // the recorded-but-never-waited side-stream event IS the source). lz_open=true
+            // keeps the state machine (pre() bodies flip it; run_end joins for the uncut
+            // shape). The plain-PDL shape (flag false) records as pre-cut (09:15-verified).
             if (!v_.lz_forked_) cudaEventRecord(v_.lz_join_, v_.lz_s_);
-            if (!v_.lz_forked_) lz_open = true;   // v13: the forked shape NEVER opens
-            // lz_open -- every later post() would re-Record lz_fork_ into an unjoined
-            // wait_event edge (the 09:19-09:36 'unjoined work' constant, through v1-v12
-            // variants). The pre() guards skip their waits for lz_forked_; the plain-
-            // PDL shape (flag false pre-cut) keeps the full v2 state machine.
+            v_.lz_forked_ = true;
+            lz_open = true;
             lz_forked = true;   // the step-9 v2 shape (bisected: v4's fork-below-:189 fixes the
                                  // 48-ring wedge but deterministically crashes mtp prefill at
                                  // stream-sync -- v2 is the only cut proven cycle-free AND
