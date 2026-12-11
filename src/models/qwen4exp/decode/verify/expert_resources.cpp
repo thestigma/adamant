@@ -120,9 +120,11 @@ bool Verifier::dm_init(std::string& err) {
               cudaMalloc((void**) &d->vsync, (kDmCap + 1) * 4) == cudaSuccess &&
               cudaMemset(d->vsync, 0, (kDmCap + 1) * 4) == cudaSuccess &&
               cudaMalloc(&d->xq_pub, d->xq_stride) == cudaSuccess &&
-              mapped((size_t) d->rings * 16, (void**) &d->h_pub, (void**) &d->pub) &&   // the step-9: the
-              // ring doorbell array was device-only (cudaMalloc) like cseen -- same releasability/
-              // visibility blind spot (Qwen4Max 6.4 generalized).
+              cudaMalloc((void**) &d->pub, (size_t) d->rings * 16) == cudaSuccess &&
+              cudaMemset(d->pub, 0, (size_t) d->rings * 16) == cudaSuccess &&
+              // (the step-9 6.4-generalization REVERTED: the mode-2 doorbell's atomicAdd/loads on a
+              // WC-mapped page are the last new host->device word standing behind the ring-1
+              // illegal access -- h_pub stays nullptr; the release/dm_begin arms null-check it.)
               cudaMalloc((void**) &d->cseen, 4) == cudaSuccess && cudaMemset(d->cseen, 0, 4) == cudaSuccess &&
               // (the step-9 6.4 remap REVERTED for the WC bisect: the combine writes cseen via
               // st_release.sys and the commit reads it with __ldcg -- both were coherent as a
