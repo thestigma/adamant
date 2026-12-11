@@ -52,11 +52,18 @@ ExpertTier::~ExpertTier() {
     if (copy_stream_) cudaStreamSynchronize(copy_stream_);
     if (out_stream_) cudaStreamSynchronize(out_stream_);
     if (fetch_stream_) cudaStreamSynchronize(fetch_stream_);
-    for (cudaEvent_t e : events_) cudaEventDestroy(e);
-    for (cudaEvent_t e : out_events_) cudaEventDestroy(e);
-    if (fetch_ev_) cudaEventDestroy(fetch_ev_);
-    if (fetch_done_ev_) cudaEventDestroy(fetch_done_ev_);
-    if (gap_ev_) cudaEventDestroy(gap_ev_);
+    // the step-9 v118 (GLM 5.3 followup1 §1.2(i)): destroy-then-NULL -- ~ExpertTier left
+    // fetch_ev_/fetch_done_ev_/gap_ev_ and both arrays dangling non-null (peer_experts
+    // already nulls at :96/:105; this class did not), and finish_cpu's :1039 guards on
+    // the SEPARATE fetch_main_ flag, so any post-teardown call queries a FREED handle:
+    // the memcheck pre-load killer ('Program hit cudaErrorInvalidValue ... cudaEventQuery'
+    // x5, interleaved with cudaGetLastError = the q()-clear idiom, 16:51/17:30/17:56 --
+    // three consecutive runs, survived only by --error-exitcode 0).
+    for (cudaEvent_t& e : events_) { if (e) cudaEventDestroy(e); e = nullptr; }
+    for (cudaEvent_t& e : out_events_) { if (e) cudaEventDestroy(e); e = nullptr; }
+    if (fetch_ev_) { cudaEventDestroy(fetch_ev_); fetch_ev_ = nullptr; }
+    if (fetch_done_ev_) { cudaEventDestroy(fetch_done_ev_); fetch_done_ev_ = nullptr; }
+    if (gap_ev_) { cudaEventDestroy(gap_ev_); gap_ev_ = nullptr; }
     if (copy_stream_) cudaStreamDestroy(copy_stream_);
     if (out_stream_) cudaStreamDestroy(out_stream_);
     if (fetch_stream_) cudaStreamDestroy(fetch_stream_);
@@ -1036,7 +1043,7 @@ void ExpertTier::finish_cpu() {
         pool_->finish_split_multi_native();
     }
     if (!fetch_active_.exchange(false, std::memory_order_acquire)) return;
-    const cudaError_t q = fetch_main_ ? cudaEventQuery(fetch_ev_) : cudaSuccess;   // never a sync: the bus may still be copying
+    const cudaError_t q = (fetch_main_ && fetch_ev_) ? cudaEventQuery(fetch_ev_) : cudaSuccess;   // never a sync: the bus may still be copying; the step-9 v118 adds the handle null-check (belt: the dtor now nulls too)
     const bool peer_busy = fetch_peer_ && fetch_peer_->fetch_busy();
     if (q == cudaSuccess || q == cudaErrorNotReady) {
         // the CPU share just joined: either PCIe link still busy says the bus share was too big, both idle says it was small
