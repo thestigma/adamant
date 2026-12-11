@@ -572,6 +572,14 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
     // v105's slot[4] D2H re-check confirms the host view of the word; the failing reader
     // is ONLY the GPU's poll, and __ldg's cached read-only path is the one class the
     // engine's expert-row hot reads use at scale (the :128 native_moe twin names it)
+    // the step-9 v110: the stop==nullptr guard the §2 design assumes -- with
+    // record_moe.cpp's :133 stop now nullptr, the claim loop ran its must items
+    // (:506's 'c < must || stop != value' short-circuits on the null check) and this
+    // spin must be SKIPPED entirely (dereferencing nullptr would fault; the v108-era
+    // 'if (stop == nullptr || ...) return' the expert cites did not exist in the
+    // tree -- the guard is added here so the commit claims its must items, records
+    // lz_join_ promptly, and NOTHING waits on cseen
+    if (stop != nullptr)
     while (!tier_wait(v = v101_ld_acquire_sys(stop)) && v != stop_value) {   // the step-9 v109b: both stop polls on ld.acquire.sys
         asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(tn));
         if (tn - tb > 60000000000ull) {   // 60 s (the step-9 probe): outlasts a cold first CPU-tier pool dispatch

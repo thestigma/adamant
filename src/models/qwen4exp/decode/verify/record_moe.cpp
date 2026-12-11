@@ -130,20 +130,22 @@ bool Verifier::WindowRecorder::post(int64_t l) {
                 *(volatile uint32_t*) v_.dm_->h_cseen = (uint32_t) ring;
             gdn_commit_lazy(lazy_args, v_.commit_ctl_,
                             lazy_layer(l + 1) ? (int) (gdn_idx[(size_t) (l + 1)] - gdn_first) : 0,
-                            // the step-9 v69: pass the HOST view (h_cseen) as the commit's
-                            // stop pointer -- v68 proved word 64 of the proven m_strip page
-                            // still dumps cseen=0, so the remaining question is whether the
-                            // GPU's cudaHostGetDevicePointer alias and the host's direct
-                            // address (the D2H dump + dm_note's release path) behave as one
-                            // word on this driver; the kernels' volatile/mapped reads accept
-                            // the host pointer on Windows (unified addressing)
-                            // the step-9 v70 (correcting v69's flaw: the combine writes
-                            // d->cseen, so the commit must poll the SAME pointer value --
-                            // v68 already put both aliases on the proven m_strip page at
-                            // word 64; this reverts the host-view swap and keeps v68's
-                            // single-page placement, with the v66 dual-writer + v55
-                            // volatile reader all on the one proven-landing word
-                            v_.dm_->tags ? v_.dm_->cseen : nullptr, ring, v_.lz_s_, v_.fin_blocks_, &pf,
+                            // the step-9 v110 (Qwen4Max round-6 §2): stop=nullptr -- the
+                            // expert's structural read is VERIFIED in the tree: lz_fork_
+                            // records at :119 and dec_moe_combine records at :280 of the
+                            // SAME post(l), so commit(l+1) and combine(l+1) are siblings
+                            // after the fork point -- there is NO cycle in the recorder
+                            // order (the v46-v109 'cycle' model was wrong, which is why
+                            // v1/v4/v6 cleared the stream and v52/v81/v91 died 'unjoined':
+                            // the :252 wait was never a back-edge). The cseen gate only
+                            // enables speculative extra claiming (a correctness hazard:
+                            // it commits layers whose h_L_ the window has not produced)
+                            // and the L2 prefetch (an optimization). With stop==nullptr
+                            // the kernel claims exactly its must items, the :536-era
+                            // early-return skips tier_wait entirely, lz_join_ fires
+                            // promptly, and NOTHING waits on cseen -- the single-line
+                            // removal of the fragile cross-stream dependency class
+                            nullptr, ring, v_.lz_s_, v_.fin_blocks_, &pf,
                             (uint32_t*) v_.dm_->m_strip);
             cudaEventRecord(v_.lz_join_, v_.lz_s_);
             lz_open = true;
