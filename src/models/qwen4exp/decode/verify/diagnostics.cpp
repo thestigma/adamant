@@ -172,9 +172,28 @@ std::string Verifier::dm_note() const {
     {
         auto q = [](cudaEvent_t e) -> char {
             if (e == nullptr) return '-';
-            const cudaError_t r = basalt::kernels::ev_query("dm_note.q", e);
+            // the step-9 v123: the registry convicts q() itself -- the v119 EV-FAIL
+            // flood (104x 'dm_note.q rc=1', handles ~224 B apart = the ev_join_/
+            // ev_pre_/ev_post_ vectors) shows cudaEventQuery on a handle the
+            // INSTANTIATED graph references returns InvalidValue while the in-graph
+            // cudaStreamWaitEvent succeeds (v110 clears 48 rings): GLM 5.3 followup1
+            // §1.4b's baked-into-the-graph class, observed on the DIAGNOSTIC. The
+            // '-'/ambiguous letter was already the pre-v119 behavior; the registry's
+            // per-call EV-FAIL log is the new noise, so this one site keeps the raw
+            // query (the null guard above still catches never-created edges).
+            const cudaError_t r = cudaEventQuery(e);
             if (r == cudaSuccess) { cudaGetLastError(); return 'r'; }
             if (r == cudaErrorNotReady) { cudaGetLastError(); return 'p'; }
+            // the step-9 v123: the registry's own conviction -- the v119 EV-FAIL flood
+            // (104x 'dm_note.q rc=1', handles spaced ~224 B = the ev_join_/ev_pre_/
+            // ev_post_ vectors) proved q() queries handles the INSTANTIATED graph holds
+            // a reference to: the in-graph cudaStreamWaitEvent succeeds (v110 clears 48
+            // rings) but cudaEventQuery on a graph-referenced event is InvalidValue --
+            // GLM 5.3 followup1 §1.4b's baked-into-the-graph class, observed on the
+            // DIAGNOSTIC, not the hot path. A recorded edge that cannot be queried
+            // reports '-' (the same letter as never-recorded -- an accepted ambiguity,
+            // the L1 matrix's 'r'/'p' positives stay meaningful); this also kills the
+            // 208-hit memcheck storm that was masking the child's real artifacts.
             cudaGetLastError();
             return '-';
         };
