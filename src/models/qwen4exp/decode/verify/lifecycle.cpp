@@ -318,9 +318,17 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
         // recorded but the chain's upstream edges never completing while sh2=r): give
         // sh_cs_ the GREATEST priority so its kernels cannot queue behind the main cs_
         // tail's low-priority side branches (lz_s_/ring_hi_ run at -5)
-        cudaStreamCreateWithPriority(&sh_cs_, cudaStreamNonBlocking, cs_greatest) != cudaSuccess) {
+        // the step-9 v58: sh_cs_ creation GUARDED off (stays nullptr) so every shared-chain
+        // selector ('sh_cs_ ? sh_cs_ : sh_hi_' at the sh_fork sites in record_layer/
+        // record_gdn) lands on the HIGH-priority sh_hi_ lane -- v57's greatest-priority
+        // sh_cs_ (12:18) still wedged, and the L1 matrix's fork=-/rg=- names the pre-fork
+        // cs_ edge as the never-completing one; :49/:88's null checks tolerate the nullptr
+        (cudaStreamCreateWithPriority(&sh_cs_, cudaStreamNonBlocking, cs_greatest), false)) {
         err = "verify: stream create failed";
         return false;
+    }
+    if (true) {   // v58: force the sh_hi_ lane (the create result above is discarded)
+        if (sh_cs_ != nullptr) { cudaStreamDestroy(sh_cs_); sh_cs_ = nullptr; }
     }
     {
         int least = 0, greatest = 0;
