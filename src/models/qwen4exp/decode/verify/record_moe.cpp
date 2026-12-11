@@ -137,6 +137,10 @@ bool Verifier::WindowRecorder::post(int64_t l) {
             native_expert_grouped(L, P->ptr, P->start, P->counts, P->dst, P->tok, cap, cap,
                                   gx, v_.hit_scratch_, parts_out, cs, 0, (uint32_t*) v_.dm_->m_strip);
         }
+        // the step-9 GLM round-5 §3 stamp [B]: the experts call (dec_moe_vram / grouped) has
+        // RETURNED (its graph node is enqueued); word 42 = ring+1. 42 = 0 -> [B] never even
+        // enqueued; 42 set + word 41 = 33 -> [B] passed and the stall is [D]/[D']/launch.
+        basalt::kernels::strip_stamp(v_.dm_->h_strip + 42, ring + 1u, cs);
         if (v_.dm_->stage_src != nullptr && v_.batch_rec_) {   // the staged share, once its copy is in staging
             cudaStreamWaitEvent(cs, v_.dm_->st_join, 0);
             PdlScope pst(false);
@@ -220,7 +224,12 @@ bool Verifier::WindowRecorder::post(int64_t l) {
         v_.ev_fork_ != nullptr &&
         l - v_.lb_ >= 0 && (size_t) (l - v_.lb_) < v_.ev_join_.size() && v_.ev_join_[(size_t) (l - v_.lb_)] != nullptr) {
         cudaStreamWaitEvent(cs, v_.ev_join_[(size_t) (l - v_.lb_)], 0);
+        // the step-9 GLM §3 stamp [D]: the ev_join_[l] wait is passed; word 43 = ring+1.
+        basalt::kernels::strip_stamp(v_.dm_->h_strip + 43, ring + 1u, cs);
         if (ring_fork) cudaStreamWaitEvent(cs, v_.ev_ring_join_, 0);   // the ring's launch
+        // the step-9 GLM §3 stamp [D']: the ev_ring_join_ wait is passed; word 44 = ring+1.
+        if (ring_fork)
+            basalt::kernels::strip_stamp(v_.dm_->h_strip + 44, ring + 1u, cs);
     }
     if (dm) {
         // the combine polls the peers' rows themselves (with further peers always: the wait counts one done word);

@@ -143,6 +143,7 @@ struct WordCopyList {
 };
 void word_copy_list(const WordCopyList& l, void* stream);
 /// the GPU's %globaltimer (ns) into buf[i] (a one-thread kernel: the verify window's stage profiler).
+void strip_stamp(uint32_t* w, uint32_t value, void* stream);   // the step-9 GLM §3: mapped-word device stamp (graph node)
 void gpu_stamp(unsigned long long* buf, int i, void* stream);
 
 // ---- a layer whose routed experts are all in VRAM needs nothing from the host

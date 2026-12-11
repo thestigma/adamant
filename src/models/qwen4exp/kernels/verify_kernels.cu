@@ -1281,6 +1281,18 @@ namespace { __global__ void gpu_stamp_kernel(unsigned long long* buf, int i) {
     asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
     buf[i] = t;
 } }
+// the step-9 GLM round-5 §3: a capture-safe device stamp of ONE mapped word (a host stamp()
+// executes at capture time and is useless inside the graph; gpu_stamp's u64 prof buffer is not
+// the dump's strip page). block 0 thread 0 writes `value` -- post(32)'s cs_ segment nodes [B]/
+// [D]/[D'] each get a word (42/43/44), one run convicts the hanging node.
+namespace { __global__ void strip_stamp_kernel(volatile uint32_t* w, uint32_t value) {
+    if (blockIdx.x == 0 && threadIdx.x == 0) *w = value;
+}
+}  // namespace
+void strip_stamp(uint32_t* w, uint32_t value, void* stream) {
+    strip_stamp_kernel<<<1, 1, 0, (cudaStream_t) stream>>>(w, value);
+}
+
 void gpu_stamp(unsigned long long* buf, int i, void* stream) {
     gpu_stamp_kernel<<<1, 1, 0, (cudaStream_t) stream>>>(buf, i);
 }
