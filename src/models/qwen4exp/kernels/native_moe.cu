@@ -341,6 +341,16 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
                 __threadfence_system();
             }
             st_release_gpu(cpu_seen, pmark ? ring | 0x40000000u : ring);   // (pmark: waiting for the peers' rows)
+            // the step-9 v66 dual-writer A/B: the SAME mark re-raised via the volatile +
+            // __threadfence_system idiom (the ecb8036c shape) -- v56 made cpu_seen a MAPPED
+            // host page (expert_resources.cpp:138), and across all 65 runs the host's D2H
+            // dump reads cseen=0 while the strip witnesses the store site executing: the
+            // .sys release class never lands on the mapped BAR for the lazy commit's
+            // volatile reader. Both stores target the same word; monotonic ring marks make
+            // the double write benign (idempotent), and whichever class is coherent on this
+            // WDDM driver closes the combine -> commit edge (kind 32 -> green).
+            __threadfence_system();
+            *(volatile uint32_t*) cpu_seen = pmark ? ring | 0x40000000u : ring;
             // the step-9 PDL gap: the entry-time gate reads happen after the ev_join_/
             // ev_ring_join_ waits on cs_, but the lazy commit runs on the SIDE stream (lz_s_)
             // and PDL's pdl_wait orders only the PRECEDING kernel on this stream -- mode 1's
