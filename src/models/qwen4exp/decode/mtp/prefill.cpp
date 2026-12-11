@@ -90,7 +90,8 @@ bool MtpDrafter::prefill_cur(const float* R_rows, const int32_t* next_tokens, in
         // first CHK line reporting 'illegal memory access' brackets the true faulting phase
         // (relay copy / graph launch / final sync) and re-scopes the hunt if the fault is upstream.
         { const cudaError_t c1 = cudaGetLastError();
-          basalt::log::raw("v117 CHK pre-relay rc=%d (%s)", (int) c1, cudaGetErrorString(c1)); }
+          basalt::log::raw("v117 CHK pre-relay rc=%d (%s) rows=%p relay_=%p R_rows=%p",
+                           (int) c1, cudaGetErrorString(c1), (void*) rows, (void*) relay_, (void*) R_rows); }
         if (relay_ != nullptr && R_rows != own_R_ && R_rows != relay_) {
                 if (blk0 < 0 || c + T > blk0 + kRelayRows) {
                     blk0 = c;
@@ -104,14 +105,36 @@ bool MtpDrafter::prefill_cur(const float* R_rows, const int32_t* next_tokens, in
                 rows = relay_ + (size_t) (c - blk0) * HCN;
             }
             if (!capture_prefill_dev(T, err)) return false;
+            // the step-9 v125 (GLM 5.3 round-8 §1 + Qwen4Max answer-2 §0/§5, converged): the
+            // v117 bracket was WIDER than claimed -- the four D2D copies are async on the same
+            // stream, so 'post-launch rc=600' never exonerated them and 'inside the graph'
+            // overstated the localization. Split the || chain and bracket the copies:
+            // IMA at post-copies -> R_rows/relay_/Rin_ extents (H-copy class);
+            // clean copies + IMA at the final sync -> inside prefill_dev_exec_[T].
             if (cudaMemcpyAsync(tok_, d_tk + c, (size_t) T * 4, cudaMemcpyDeviceToDevice, cs_) != cudaSuccess ||
                 cudaMemcpyAsync(step_, d_stp + c * 4, (size_t) T * 16, cudaMemcpyDeviceToDevice, cs_) != cudaSuccess ||
                 cudaMemcpyAsync(pos_, d_ps + c * NHp, (size_t) (T * NHp) * 4, cudaMemcpyDeviceToDevice, cs_) != cudaSuccess ||
                 cudaMemcpyAsync(Rin_, rows, (size_t) T * HCN * sizeof(float), cudaMemcpyDefault,   // (or pinned host rows)
-                                cs_) != cudaSuccess ||
-                cudaGraphLaunch(prefill_dev_exec_[T], cs_) != cudaSuccess) {
+                                cs_) != cudaSuccess) {
                 err = std::string("mtp prefill: ") + cudaGetErrorString(cudaGetLastError());
                 return false;
+            }
+            {   // v125 CHK: after the copies, before the graph
+                const cudaError_t q = cudaStreamQuery(cs_);
+                basalt::log::raw("v125 CHK post-copies chunk=%lld rc=%d (%s)", (long long) c, (int) q, cudaGetErrorString(q));
+                if (q == cudaErrorIllegalAddress) {
+                    err = "mtp prefill: the relay/staging copies faulted (not the graph)";
+                    return false;
+                }
+            }
+            if (cudaGraphLaunch(prefill_dev_exec_[T], cs_) != cudaSuccess) {
+                err = std::string("mtp prefill: ") + cudaGetErrorString(cudaGetLastError());
+                return false;
+            }
+            if (getenv("BASALT_PF_SYNC")) {   // v125: env-gated hard split (zero cost when unset)
+                const cudaError_t s = cudaStreamSynchronize(cs_);
+                basalt::log::raw("v125 PF-SYNC chunk=%lld rc=%d (%s)", (long long) c, (int) s, cudaGetErrorString(s));
+                if (s != cudaSuccess) { err = std::string("mtp prefill (graph): ") + cudaGetErrorString(s); return false; }
             }
         }
         { const cudaError_t c2 = cudaStreamQuery(cs_);   // the step-9 v117 CHK: post-launch, pre-sync

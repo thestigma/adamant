@@ -99,6 +99,10 @@ if(WIN32)
     string(APPEND CMAKE_CUDA_FLAGS " -Xcompiler=/Zc:preprocessor")
   endif()
 endif()
+# the step-9 v125 (GLM 5.3 round-8 §Q3.1): -lineinfo costs no optimization, only line tables --
+# a compute-sanitizer '========= Invalid' record then carries the FILE:LINE of the faulting
+# instruction inside the kernel, which usually ends the hunt without the node-walk correlation.
+string(APPEND CMAKE_CUDA_FLAGS " -lineinfo")
 
 # The `warnings` and `platform` targets, one file shared with the standalone `tools/vision` configuration.
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/platform.cmake)
