@@ -114,6 +114,14 @@ __global__ void __launch_bounds__(kDmThreads) dm_route_kernel(DmRouteArgs a) {
             r->ring_counts[1] = s_ne;
             r->ring_counts[2] = npeers;
             r->ring_counts[3] = s_ncpu;
+            // the step-9 (strip[8] = 0 proof): mode 2's doorbell fires from ITS last-arriving block;
+            // mode 1's block-0 header mirror can still trail it in block-scheduling order. The
+            // doorbell block below now spins on this dedicated arrival (the proven :385/:405/:424
+            // cross-stream pattern) -- the header counts are globally visible before h_seq_.
+            if (a.pub_ctr != nullptr) {
+                *(volatile uint32_t*) (a.pub_ctr + 3) = 1u;
+                __threadfence_system();   // the same volatile+fence idiom as the :157-166 doorbell
+            }
         }
         if (pub) {
             __syncthreads();   // s_ne is final
@@ -161,6 +169,25 @@ __global__ void __launch_bounds__(kDmThreads) dm_route_kernel(DmRouteArgs a) {
         if (arrived == gridDim.x) {
             *a.ctr = 0u;
             if (a.stats != nullptr) a.stats[0] = dm_clock();
+            // the step-9 doorbell gate: mode 1's publish block (any block index) mirrors the
+            // ring's counts into the mapped header; the combine's cpu/pmark gate reads that
+            // mirror, so h_seq_ must not outrank it. Bounded + abort-named like the sibling arms.
+            if (a.pub_ctr != nullptr) {
+                unsigned long long t0 = 0;
+                for (unsigned i = 0; *(volatile uint32_t*) (a.pub_ctr + 3) == 0u; ++i) {
+                    if ((i & 127u) == 0u) {
+                        const unsigned long long tt = dm_now();
+                        if (t0 == 0) t0 = tt;
+                        else if (tt - t0 > 5000000000ull) {   // 5 s: mode 1 never published
+                            unsigned long long* const aw = a.abort;
+                            if (aw != nullptr && atomicCAS(aw, 0ull, wait_abort_code_of(
+                                    kWaitRingPub, 3u, 0u, a.ring)) == 0ull) __threadfence_system();
+                            break;
+                        }
+                    }
+                    __nanosleep(32);
+                }
+            }
             __threadfence_system();
             // the peer's word: the ring, the tokens and whether it has entries (it fetches nothing otherwise)
             *(volatile uint32_t*) a.peer_seq_m = a.ring | (uint32_t) a.n_tok << 16 | (s_npeer > 0 ? 1u << 28 : 0u) |

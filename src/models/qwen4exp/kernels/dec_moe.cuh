@@ -441,6 +441,7 @@ __device__ void dm_glue_ring_pub(const DmRouteArgs& a, const void* xq, int tid, 
             a.pub_ctr[0] = 0u;
             a.pub_ctr[1] = 0u;
             a.pub_ctr[2] = 0u;
+            a.pub_ctr[3] = 0u;   // the step-9 doorbell-gate arm
         }
     }
     __syncthreads();
@@ -703,6 +704,7 @@ __global__ void __launch_bounds__(256, 4) dm_glue_gu1_kernel(DmGlueArgs a, Nativ
                     a.ring.pub_ctr[0] = 0u;
                     a.ring.pub_ctr[1] = 0u;
                     a.ring.pub_ctr[2] = 0u;
+                    a.ring.pub_ctr[3] = 0u;   // the step-9 doorbell-gate arm
                 }
             }
         }
