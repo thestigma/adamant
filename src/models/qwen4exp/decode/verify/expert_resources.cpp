@@ -123,10 +123,12 @@ bool Verifier::dm_init(std::string& err) {
               mapped((size_t) d->rings * 16, (void**) &d->h_pub, (void**) &d->pub) &&   // the step-9: the
               // ring doorbell array was device-only (cudaMalloc) like cseen -- same releasability/
               // visibility blind spot (Qwen4Max 6.4 generalized).
-              mapped(4, (void**) &d->h_cseen, (void**) &d->cseen) &&   // the step-9 Qwen4Max 6.4: the
-              // combine's cseen mark was a device-only cudaMalloc word -- release_gpu_waits could not
-              // reach it and the host could not dump it without a D2H. Mapped now: releasable,
-              // visible in dm_note, and 0xffffffff accepted by tier_wait.
+              cudaMalloc((void**) &d->cseen, 4) == cudaSuccess && cudaMemset(d->cseen, 0, 4) == cudaSuccess &&
+              // (the step-9 6.4 remap REVERTED for the WC bisect: the combine writes cseen via
+              // st_release.sys and the commit reads it with __ldcg -- both were coherent as a
+              // plain device word for every pre-6.4 build; a WC-sysmem writer with .sys release
+              // is the prime suspect for the ring-1 illegal access. h_cseen stays nullptr:
+              // release/dm_note arms null-check it.)
               cudaMalloc((void**) &d->landed, (size_t) (d->rings + 1) * 4) == cudaSuccess &&
               cudaMemset(d->landed, 0, (size_t) (d->rings + 1) * 4) == cudaSuccess;
     if (ok && cudaHostAlloc((void**) &d->landed_pin, DecMoe::kPinSlots * 4, cudaHostAllocPortable) != cudaSuccess) {
