@@ -190,6 +190,15 @@ std::string Verifier::dm_note() const {
         s += " lzJ="; s += q(lz_join_);
         s += " join=";
         for (size_t i = 0; i < ev_join_.size(); ++i) s += q(ev_join_[i]);
+        // the step-9 v113 (GLM 5.3 round-6 E1): the boundary-progress grid -- one letter
+        // per pre(l)/post(l) return event ('r' completed, 'p' recorded-not-ready, '-'
+        // never recorded); the last 'r' before the first non-'r' names the stuck region
+        // to one function (the combine(33)-never-enters follow-up: which cs_ node
+        // between combine(32) and combine(33) never completed)
+        s += " pre=";
+        for (size_t i = 0; i < ev_pre_.size(); ++i) s += q(ev_pre_[i]);
+        s += " post=";
+        for (size_t i = 0; i < ev_post_.size(); ++i) s += q(ev_post_[i]);
     }
     // the step-9 §3.2 revival: the E1 device-plan dump over a FRESH non-blocking stream -- the legacy/default
     // stream is ordered behind the wedged work (the round-1 hazard), but a private stream is not, and a

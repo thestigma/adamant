@@ -519,6 +519,9 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
     else
         quantize_q8_0_scaled(xm, v_.hit_xq_, v_.hit_xs_, (int64_t) n * N, cs);
     stamp(l, 18);
+    // the step-9 v113 (GLM E1): pre(l)'s boundary stamp -- the event is recorded on cs_
+    // so its 'r' at abort time means every node pre(l) enqueued completed
+    if (v_.ev_pre_.size() > (size_t) (l - v_.lb_)) cudaEventRecord(v_.ev_pre_[(size_t) (l - v_.lb_)], cs);
     return true;
 }
 

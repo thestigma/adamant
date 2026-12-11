@@ -665,6 +665,12 @@ private:
     // did (strip[0]), i.e. the :201 wait of a stale or rewired ev_join_ became a no-op. Per-layer join
     // events make aliasing structurally impossible.
     std::vector<cudaEvent_t> ev_join_;   // [l - lb_] for the window's layers
+    // the step-9 v113 (GLM 5.3 round-6 E1): per-boundary progress events -- a 'r' grid
+    // over pre(l)/post(l) returns; the last 'r' before the first non-'r' names the stuck
+    // region to one function (the combine(33)-never-enters follow-up: which cs_ node
+    // between combine(32) and combine(33) never completed)
+    std::vector<cudaEvent_t> ev_pre_;    // [l - lb_] recorded at pre(l)'s return
+    std::vector<cudaEvent_t> ev_post_;   // [l - lb_] recorded at post(l)'s return
     cudaEvent_t ev_rg_ = nullptr;   ///< the router's launch, which also dotted the shared expert's gate input
     cudaStream_t qs_[3] = {nullptr, nullptr, nullptr};   // a QSA layer's branches
     cudaEvent_t qev_[5] = {nullptr, nullptr, nullptr, nullptr, nullptr};

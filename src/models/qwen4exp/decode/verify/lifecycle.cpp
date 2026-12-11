@@ -115,6 +115,8 @@ Verifier::~Verifier() {
     if (ev_fork_) cudaEventDestroy(ev_fork_);
     if (ev_rg_) cudaEventDestroy(ev_rg_);
     for (cudaEvent_t e : ev_join_) if (e) cudaEventDestroy(e);   // the step-9 4-hardening
+    for (cudaEvent_t e : ev_pre_) if (e) cudaEventDestroy(e);    // the step-9 v113
+    for (cudaEvent_t e : ev_post_) if (e) cudaEventDestroy(e);
     if (ev_opt_) cudaEventDestroy(ev_opt_);
     if (fence_ev_) cudaEventDestroy(fence_ev_);
     if (prof_) cudaFree(prof_);
@@ -398,6 +400,15 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
             err = "verify: event create failed";
             return false;
         }
+    // the step-9 v113 (GLM E1): the boundary-event vectors (same lifetime as ev_join_)
+    ev_pre_.assign((size_t) (le_ - lb_ + 1), nullptr);
+    ev_post_.assign((size_t) (le_ - lb_ + 1), nullptr);
+    for (std::vector<cudaEvent_t>* vec : {&ev_pre_, &ev_post_})
+        for (cudaEvent_t& e : *vec)
+            if (cudaEventCreateWithFlags(&e, cudaEventDisableTiming) != cudaSuccess) {
+                err = "verify: event create failed";
+                return false;
+            }
     {
         int least = 0, greatest = 0;
         bool qok = cudaDeviceGetStreamPriorityRange(&least, &greatest) == cudaSuccess;

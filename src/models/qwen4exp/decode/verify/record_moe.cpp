@@ -32,7 +32,11 @@ using namespace verify_detail;
 // post(l, group): experts, combine
 bool Verifier::WindowRecorder::post(int64_t l) {
     using namespace basalt::kernels;
-    if (g.dense()) return layer_tail(l);   // the feed-forward ran in `pre`
+    if (g.dense()) {
+        // the step-9 v113 (GLM E1): post(l)'s boundary stamp (dense early-return arm)
+        if (v_.ev_post_.size() > (size_t) (l - v_.lb_)) cudaEventRecord(v_.ev_post_[(size_t) (l - v_.lb_)], cs);
+        return layer_tail(l);   // the feed-forward ran in `pre`
+    }
     const int n = T;
     const uint32_t ring = (uint32_t) (l - v_.lb_ + 1);
     const int64_t cap = (int64_t) n * K, capx = (int64_t) v_.max_t_ * K;
@@ -358,6 +362,8 @@ bool Verifier::WindowRecorder::dense_ffn(int64_t l, const LayerView& v) {
         return false;
     }
     stamp(l, 18);
+    // the step-9 v113 (GLM E1): post(l)'s boundary stamp (the main return)
+    if (v_.ev_post_.size() > (size_t) (l - v_.lb_)) cudaEventRecord(v_.ev_post_[(size_t) (l - v_.lb_)], cs);
     return true;
 }
 
