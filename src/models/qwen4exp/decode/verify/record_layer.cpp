@@ -243,7 +243,14 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
         // fork edge, cseen allocation and read/write class) -- this is the clean v49
         // baseline (v46 fork + v53 mapped epoch + v60 dumps + v59/v67/v70 witnesses,
         // v71 device cseen) for the next lever: the cycle must break at the COMMIT side
-        cudaStreamWaitEvent(cs, v_.lz_join_, 0);
+        // the step-9 v80: the :216 wait skipped with the VERIFIED-LIVE flag (v72b's
+        // pre-cut baseline: v46 ev_join_ fork + v53 mapped epoch + v71 device cseen + v60
+        // dumps + v74-v79 witnesses) -- the untested mirror of v73 (v65 guarded :216 with
+        // the tail guarded; v73 guarded the tail with :216 pre-cut): the mid-window
+        // back-edge drops while the run()-tail :54 join keeps the side stream joined for
+        // EndCapture, and v49's 11:39 proves the ev_join_ fork edge itself completes
+        // (join[32]='r'), so the commit's start is satisfied without the mid-window drain
+        if (!v_.lz_forked_) cudaStreamWaitEvent(cs, v_.lz_join_, 0);
         v_.lz_forked_ = true;
         lz_open = false;
     }
