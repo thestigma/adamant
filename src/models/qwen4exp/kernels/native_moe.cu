@@ -212,6 +212,7 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
         // ring 35 while the commit dies at 33), so this loop cannot deadlock -- it just waits for
         // the store to propagate to the GPU's sysmem view.
         const bool hdr = ring_hdr != nullptr;
+        uint32_t wv = 0u;   // the step-9: hoisted for the late-gate arm's poll mirror
         uint32_t wv = 0u;   // the step-9: hoisted for the poll mirrors below
         // the step-9 gate (the landed channel): mode 1's :112 st.release.gpu publishes s_ncpu
         // into landed[ring] -- DEVICE memory, the same per-ring array mode 2's :359
@@ -251,7 +252,6 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
                 // volatile read kept returning 32 -- an L1-stale mapped-memory view on Windows. __ldcg
                 // bypasses L1 (the L2-coherent path every other cross-boundary read here uses: __ldcv/
                 // __ldcg on the rows); the re-reads after the sleep make recovery immediate.
-                uint32_t wv;
                 // the step-9 E7 leg 2 (Qwen4Max 7): __ldcg is a .global L1-bypass hint for DEVICE
                 // memory -- cpu_done is a MAPPED HOST word (m_flag_ = h_flag_), where every other
                 // engine site uses a plain volatile load. A/B: back to the proven sysmem idiom.
@@ -261,6 +261,23 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
                 __threadfence_system();
             }
             st_release_gpu(cpu_seen, pmark ? ring | 0x40000000u : ring);   // (pmark: waiting for the peers' rows)
+            // the step-9 PDL gap: the entry-time gate reads happen after the ev_join_/
+            // ev_ring_join_ waits on cs_, but the lazy commit runs on the SIDE stream (lz_s_)
+            // and PDL's pdl_wait orders only the PRECEDING kernel on this stream -- mode 1's
+            // counts[3] publication is NOT covered. The strip[9] = 33 read proves the word IS
+            // visible by the time the cpu_done poll completes -- re-check the gate after the
+            // marks and take the pool-wait path late (0x80000000, poll, bare).
+            if (!cpu && (__ldcv((const unsigned int*) &plan->counts[3]) > 0u ||
+                         (hdr && ring_hdr->n_cpu > 0) || (hdr && ring_hdr->ring_counts[3] > 0))) {
+                st_release_gpu(cpu_seen, ring | 0x80000000u);
+                if (cseen_site2)
+                    *(volatile uint32_t*) (cseen_site2 + 10) = ring | 0x00A00000u;   // witness: late gate
+                while ((wv = *(const volatile uint32_t*) cpu_done) < ring) __nanosleep(64);
+                if (cseen_site2)
+                    *(volatile uint32_t*) (cseen_site2 + 9) = wv | 0x00900000u;
+                __threadfence_system();
+                st_release_gpu(cpu_seen, ring);
+            }
         }
         // the step-9 E3 completion: mirror the FINAL cseen mark into strip site 2 ONLY on the
         // cpu=true exit -- the pmark=false path continues to the :222 bare store (and a cpu=true
