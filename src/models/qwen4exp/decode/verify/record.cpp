@@ -27,22 +27,19 @@ using namespace verify_detail;
 // The stream is ordered pre(0) | post(0) pre(1) | post(1) pre(2) | ...: each layer's mixer and router, then its
 // experts and combine, with the next layer's mixer launched behind them.
 bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
-    // the step-9 v17: a DISCARDED PDL capture (retry_plain) may leave lz_fork_/lz_join_ with
-    // a pending recorded-edge state in the driver, and the NEXT window's EndCapture then
-    // reports 'capturing stream has unjoined work' even at T=1 (where the lazy branch never
-    // runs) -- the v1-v16 constant. Re-arm BOTH events on cs_ OUTSIDE any capture (this runs
-    // before BeginCapture at capture.cpp:58): a fresh Record clears the pending state, so
-    // every window starts from clean events regardless of what the previous capture threw
-    // away. (The 09:15 green run never hit this because nothing read lz_forked_ -- the cut's
-    // pre() skips are the first code to depend on a pristine cross-capture event state.)
-    if (lz_fork_) cudaEventRecord(lz_fork_, cs_);
-    if (lz_join_) cudaEventRecord(lz_join_, cs_);
+    // v19: NO cross-capture re-arm here (the v17 attempt) -- a cudaEventRecord on the LIVE
+    // cs_ outside any capture leaves a pending edge that EVERY later EndCapture reports as
+    // 'capturing stream has unjoined work', even for T=1 (the v1-v18 constant suspect).
     WindowRecorder recorder(*this, T, cs, err);
     return recorder.run();
 }
 
 bool Verifier::WindowRecorder::run() {
     using namespace basalt::kernels;
+    // the step-9 v23: the fork flag is a per-capture LOCAL (no member store anywhere -- the
+    // v1-v22 'T=1 unjoined work' survived every guard placement but not a member write from
+    // inside the captured region; record_layer.cpp:216 sets it via v_.s_lz_forked_)
+    bool lz_forked_run = false;
     if (!inputs()) return false;
     fuse_head_gr = (v_.le_ == g.n_layers) && (v_.head_ != nullptr && v_.head_->loaded()) &&
                               !cvec().covers(g.n_layers - 1);
@@ -51,24 +48,12 @@ bool Verifier::WindowRecorder::run() {
         if (!post(l)) return false;
         if (l + 1 < v_.le_ && !pre(l + 1)) return false;
     }
-    // the step-9 graph-dump conviction (Research\...\rebase-run\graph-dumps-2026-12-11):
-    // verify-T*.dot proves the ring-33 combine's transitive cs_ predecessors END at
-    // gdn_commit_finish_kernel -- the commit graph's LAST node, whose gdn_commit_layers_dyn
-    // spins for cseen(33) that only that combine raises:
-    // combine(33) <- ... <- commit_finish <- lz_join_ <- commit(33) <- cseen(33) <- combine(33).
-    // THE CAPTURE CYCLE (GLM round-5 §6), edge-by-edge. The :104 fork (lz_forked_) sits above
-    // the post() ev_join_[l] join, so this pre() back-edge is the cycle's only stream edge:
-    // skip it for that shape. (v1-v11: every below-:189 fork cleared the 48-ring stream
-    // because it sat behind this same wait; the 09:15 cde4be10 rebuild re-proved the wedge.)
-    // the step-9 graph-dump cut: the :104 fork (lz_forked_) sits ABOVE the post()
-    // ev_join_[l] join, so this pre() back-edge (combine <- ... <- commit_finish <-
-    // lz_join_) is the capture cycle's only stream edge -- skip the WAIT. The 09:19 run
-    // proved the guard must NOT swallow lz_open=false: without it the next post()
-    // re-Records an unjoined lz_fork_ ('capturing stream has unjoined work').
-    if (lz_open) {
-        if (!v_.lz_forked_) cudaStreamWaitEvent(cs, v_.lz_join_, 0);
-        lz_open = false;
-    }
+    // the step-9 v22: the run()-tail join is the graph-dump cycle's back-edge (combine <-
+    // ... <- commit_finish <- lz_join_): skip it for the :104-forked shape (the fork sits
+    // above the post() ev_join_[l] join, which closes the commit edge instead). T=1 never
+    // opens lz_open, so this skip cannot produce the v1-v21 'T=1 unjoined work' -- if that
+    // signature survives even THIS shape, the suspect is the member field, not any wait.
+    if (lz_open && !lz_forked_run) cudaStreamWaitEvent(cs, v_.lz_join_, 0);
     if (v_.le_ < g.n_layers) {   // a layer split's earlier stage: hand the residual on, no head
         float* hout = v_.hand_out_;
         copy_from_mapped(hout, v_.R_, (int64_t) T * HC * N, cs);

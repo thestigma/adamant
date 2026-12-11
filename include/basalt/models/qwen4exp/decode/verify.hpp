@@ -517,6 +517,11 @@ private:
     static constexpr int kPairRows = 4;     ///< indexer pooled rows a commit of one window can complete
     bool pl_restore(std::string& err);
     bool pl_commit_opt(int n_keep, std::string& err);
+    bool lz_forked_ = false;                        ///< the window's lazy commit was forked
+                                                    ///  (v23b: DERIVED from lz_pending_ at the
+                                                    ///  per-window reset -- no store inside any
+                                                    ///  captured region, which is what every
+                                                    ///  v1-v22 'T=1 unjoined work' variant had)
     bool pdl_rec_ = false;   // record_window may use programmatic dependent launch
     bool pdl_off_ = false;                 ///< ... a window failed to capture with it: the later ones go without
     // batch windows (see init_slots)
@@ -741,11 +746,7 @@ private:
     cudaStream_t lz_s_ = nullptr;
     cudaEvent_t lz_fork_ = nullptr, lz_join_ = nullptr;
     bool lz_pending_ = false;                       ///< a commit whose lazy layers no window has applied yet
-    bool lz_forked_ = false;                        ///< the last post() forked the lazy commit at
-                                                    ///  the :104 site (ABOVE the ev_join_[l] join):
-                                                    ///  the pre() lz_join_ back-edge is the
-                                                    ///  graph-dump-proven capture cycle's only
-                                                    ///  stream edge and is skipped for that shape
+
     bool finisher_on() const;                        ///< solo windows start with the finisher
     bool lazy_on() const;                            ///< the GDN layers after the first are committed lazily
     bool commit_begun() const;                       ///< the begin kernel of the last async commit has run

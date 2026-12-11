@@ -53,7 +53,13 @@ bool Verifier::capture(int T, std::string& err) {
         if (exec_t != nullptr) cudaGraphExecDestroy(exec_t);
         exec_t = nullptr;
         stale_t = false;
-        return capture(T, err);
+        // the step-9 v20: NO recursion -- re-entering capture() while the PARENT's
+        // ThreadLocal capture session is still open (the !ok path runs BEFORE
+        // cudaGraphDestroy(graph) below) made the nested BeginCapture fail and EndCapture
+        // report a bogus 'capturing stream has unjoined work' (the v1-v19 T=1 constant;
+        // the 09:15 pre-cut exe survived it only via the legacy infinite-retry loop).
+        // The caller loops retry_plain instead, after the parent's graph is destroyed.
+        return false;
     };
     if (cudaStreamBeginCapture(cs_, cudaStreamCaptureModeThreadLocal) != cudaSuccess) {
         err = "verify: begin capture failed";
@@ -69,12 +75,21 @@ bool Verifier::capture(int T, std::string& err) {
     const cudaError_t ce = cudaStreamEndCapture(cs_, &graph);
     if (!ok) {
         if (graph) cudaGraphDestroy(graph);
-        if (pdl_try) return retry_plain(rerr);
+        // the step-9 v20: retry_plain no longer recurses (the nested BeginCapture inside the
+        // parent's still-open ThreadLocal capture session produced the bogus 'capturing
+        // stream has unjoined work' -- the v1-v19 T=1 constant); the graph is destroyed
+        // first, then the SAME frame retries plain
+        if (pdl_try) { retry_plain(rerr); return capture(T, err); }
         err = rerr;
         return false;
     }
     if (ce != cudaSuccess) {
-        if (pdl_try) return retry_plain(cudaGetErrorString(ce));
+        if (pdl_try) {
+            const cudaError_t ce2 = ce;
+            if (graph) cudaGraphDestroy(graph);
+            retry_plain(cudaGetErrorString(ce2));
+            return capture(T, err);
+        }
         err = std::string("verify: end capture: ") + cudaGetErrorString(ce);
         return false;
     }

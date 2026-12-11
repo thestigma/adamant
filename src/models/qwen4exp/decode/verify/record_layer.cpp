@@ -213,10 +213,12 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
         dec_moe_mix_publish(v_.xq_, v_.mixed_, n, (int) N, v_.gs_m_xq_ + (size_t) r * v_.dm_->xq_stride,
                             v_.gs_m_x_ + (size_t) r * v_.dm_->x_stride, v_.dm_->m_w + 48, (uint32_t) (r + 1), gs_split, cs);
     }
-    if (lz_open) {   // the step-9 graph-dump cut: the lz_join_ WAIT skips for the :104-forked
-    // shape (the cycle's back-edge) but the body's lz_open=false still runs (Qwen4Max §4: a commit forked
-                     // before a QSA layer was never joined -- join on the flag, not lazy_layer(l))
-        if (!v_.lz_forked_) cudaStreamWaitEvent(cs, v_.lz_join_, 0);
+    if (lz_open) {   // the step-9 v23b: pre-cut shape (wait + lz_open=false) -- the fork
+                     // flag is DERIVED at the per-window reset from lz_pending_; NO store to
+                     // lz_forked_ happens inside any captured region (the v1-v22 'T=1
+                     // unjoined work' constant survived every guard placement but not a
+                     // manual store from the capture body)
+        cudaStreamWaitEvent(cs, v_.lz_join_, 0);
         lz_open = false;
     }
     float* xm = v_.mixed_;
