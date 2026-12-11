@@ -106,12 +106,6 @@ bool Verifier::WindowRecorder::post(int64_t l) {
             }
         }
         if (lz_next) {
-            // the step-9 v34: the observation store is HOISTED ABOVE both fork records --
-            // every failing variant (v21/v24/v30-v33) split the lz_fork_/lz_join_ record
-            // pair with a member store; the 09:15 green shape keeps the pair adjacent (the
-            // 10:00 v18 'defeating T=1' read was flag-dead: the :216 store was lost, so
-            // that run actually proved the guard inert, not harmful)
-            v_.lz_forked_ = true;
             cudaEventRecord(v_.lz_fork_, cs);
             cudaStreamWaitEvent(v_.lz_s_, v_.lz_fork_, 0);
             v_.lz_forked_ = true;   // the step-9 graph-dump cut: this fork sits ABOVE the
