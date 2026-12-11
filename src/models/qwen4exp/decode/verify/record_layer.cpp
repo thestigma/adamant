@@ -222,11 +222,13 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
     // lz_join_ <- commit(33) <- cseen(33) <- combine(33), edge-by-edge in the dumps);
     // non-forking windows (T=1 first) stay byte-identical to the 09:15 green shape
     if (lz_open) {
-        cudaStreamWaitEvent(cs, v_.lz_join_, 0);   // v49: pre-cut wait RESTORED -- the 10:13
-                                                     // (no skip) vs 10:18 (skip) pair proves
-                                                     // the :54/:216 waits are the capture's
-                                                     // anchors; the sole remaining delta vs
-                                                     // 10:13 is the v46 ev_join_[l] fork
+        // the step-9 v50 graph-dump cut: the v46 ev_join_[l] fork PROVED capture-safe
+        // at 11:39 (HTTP=500 layer-33 wedge = the pre-cut failure class, NO 'unjoined
+        // work'), so the :216 back-edge wait is skipped for the forking window -- the
+        // dump cycle (combine(33) <- ... <- commit_finish <- lz_join_ <- commit(33) <-
+        // cseen(33) <- combine(33)) loses its cs_ anchor edge while the v46 fork keeps
+        // lz_s_ starting at the post()-tail ev_join_[l], ABOVE the combine's transitive
+        // cs_ predecessors (verify-T*.dot hop 9: rec_kernel -> gdn -> ... -> combine)
         v_.lz_forked_ = true;   // the :216 observation: this pre() followed an :104 fork
         lz_open = false;
     }
