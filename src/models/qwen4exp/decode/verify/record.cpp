@@ -41,7 +41,13 @@ bool Verifier::WindowRecorder::run() {
         if (!post(l)) return false;
         if (l + 1 < v_.le_ && !pre(l + 1)) return false;
     }
-    if (lz_open) cudaStreamWaitEvent(cs, v_.lz_join_, 0);
+    // the step-9 v52 graph-dump cut: the :216 skip ALONE re-proved insufficient at 11:46
+    // (v51: live flag, v46 fork, HTTP=500 layer-33 wedge -- the run()-tail :54 join
+    // re-adds the same back-edge). Guard the tail with the now-VERIFIED-LIVE flag (the
+    // 10:13/10:18 ':54 lesson' was learned on a dead flag -- v26-v41 read a never-stored
+    // member -- so this pair (v46 fork + :216 skip + :54 skip, all live) is the first
+    // valid test of dropping BOTH cs_ waits on the cycle's back-edge
+    if (lz_open && !v_.lz_forked_) cudaStreamWaitEvent(cs, v_.lz_join_, 0);
     if (v_.le_ < g.n_layers) {   // a layer split's earlier stage: hand the residual on, no head
         float* hout = v_.hand_out_;
         copy_from_mapped(hout, v_.R_, (int64_t) T * HC * N, cs);
