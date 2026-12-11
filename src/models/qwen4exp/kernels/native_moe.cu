@@ -352,7 +352,18 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
                     *(volatile uint32_t*) (cseen_site2 + 9) = wv | 0x00900000u;
                 __threadfence_system();
             }
-            st_release_gpu(cpu_seen, pmark ? ring | 0x40000000u : ring);   // (pmark: waiting for the peers' rows)
+            // the step-9 v96: the :343 bare/pmark mark as the PLAIN volatile +
+            // __threadfence_system idiom (the h_flag_/m_strip witness class -- every
+            // proven host-landing store on this WDDM driver) -- v95 proved the graph
+            // identity (strip[24]==strip[52]==strip[61]=0x3C296400: the live generation
+            // launched ring 32's combine, no stale exec) while v94's strip[51]=32 mirror
+            // lands on the SAME m_strip page word 64's neighbor yet the commit's d->cseen
+            // (the v94 m_strip+64 alias) still dumps 0: the st.release.sys scope itself is
+            // the surviving difference between the mark (never visible) and the witnesses
+            // (always visible); the :328 cpu arm keeps the hardware release (its 0x80000000
+            // ordering against the cpu_done poll is E3's proven shape)
+            *(volatile unsigned*) cpu_seen = pmark ? ring | 0x40000000u : ring;
+            __threadfence_system();
             // the step-9 v67 mirror witness: the SAME value into the PROVEN-LANDING m_strip
             // word 51 (every strip store lands -- the host dump reads sites 0..50); if
             // strip[51] shows the mark while the h_cseen dump reads 0, the two MAPPED
