@@ -135,7 +135,15 @@ bool Verifier::dm_init(std::string& err) {
               // m_strip): the combine's .sys release lands where the commit's volatile read
               // re-fetches, dm_begin's reset (:30) and dm_note's UINT32_MAX release (:73)
               // hit the SAME word; h_cseen names the host view for those arms.
-              mapped(4, (void**) &d->h_cseen, (void**) &d->cseen) &&
+              // the step-9 v68: cseen lives INSIDE the proven m_strip page (word 64 -- the
+              // v67 run proved strip[51]=32 LANDS while the separate mapped(4) page reads
+              // cseen=0 for the SAME store site: per-allocation mapped-page coherence
+              // variance on this WDDM driver; every m_strip witness word lands, so the
+              // combine's mark and the commit's poll both use the strip's device alias.
+              // h_cseen names the host view (dm_begin reset :30, dm_note release :79) and
+              // the E4 scratch (words 16-23) plus sites 0..51 stay clear of word 64.
+              nullptr != (d->h_cseen = (uint32_t*) d->h_strip + 64) &&
+              nullptr != (d->cseen = (uint32_t*) d->m_strip + 64) &&
               cudaMalloc((void**) &d->landed, (size_t) (d->rings + 1) * 4) == cudaSuccess &&
               cudaMemset(d->landed, 0, (size_t) (d->rings + 1) * 4) == cudaSuccess;
     if (ok && cudaHostAlloc((void**) &d->landed_pin, DecMoe::kPinSlots * 4, cudaHostAllocPortable) != cudaSuccess) {
