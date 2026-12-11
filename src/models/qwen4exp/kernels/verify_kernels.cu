@@ -434,6 +434,14 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
     __shared__ int s_i;
     const bool lead = threadIdx.x == 0 && threadIdx.y == 0;
     const int n = min(__ldcg(a.n_keep), kVerifySegMaxT);
+    // the step-9 ca099138 round: strip[7] = 33|site7 lands (the exit-path witness) yet the
+    // claim-loop's words 11-13 never do -- witness the stop POINTER itself (words 16/17):
+    // nullptr means the stop guard skipped every write; non-null means the writes land on
+    // the page the dump reads.
+    if (strip) {
+        *(volatile uint32_t*) (strip + 16) = (uint32_t) (uintptr_t) stop;
+        *(volatile uint32_t*) (strip + 17) = (uint32_t) ((uintptr_t) stop >> 32);
+    }
     for (;;) {
         if (lead) {
             const int c = (int) min(__ldcg(claim), (uint32_t) total);
