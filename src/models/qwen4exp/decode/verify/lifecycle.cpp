@@ -361,7 +361,13 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
         gdn_in_place_ = basalt::core::exp_flag("gdn_in_place", 1) != 0;
     }
     if (!basalt::kernels::gdn_commit_lazy_none(commit_ctl_) ||
-        cudaStreamCreateWithPriority(&lz_s_, cudaStreamNonBlocking, cs_prio) != cudaSuccess ||
+        // the step-9 v93: the lazy commit's side stream at the GREATEST priority --
+        // v90's 14:44 run named the release path end-to-end (53=entry, 54=wait_abort_release
+        // ran, 55=cs_ NOT ready): the host's UINT32_MAX words land, yet the captured
+        // commit(33) node on the cs_prio (lowest-class) lz_s_ never gets scheduled to
+        // re-poll cseen while the saturated cs_ chain owns the SMs; the v57/v58/v61/v62
+        // priority arms all moved cs_/sh_cs_/main, never lz_s_ itself
+        cudaStreamCreateWithPriority(&lz_s_, cudaStreamNonBlocking, cs_greatest) != cudaSuccess ||
         cudaEventCreateWithFlags(&lz_fork_, cudaEventDisableTiming) != cudaSuccess ||
         cudaEventCreateWithFlags(&lz_join_, cudaEventDisableTiming) != cudaSuccess) {
         err = "verify: lazy commit stream create failed";
