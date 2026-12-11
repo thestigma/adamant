@@ -194,12 +194,14 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
         h = make_float4(sh_mul(h.x, gt), sh_mul(h.y, gt), sh_mul(h.z, gt), sh_mul(h.w, gt));
     if constexpr (DEP) pdl_wait();
     bool pmark = false;
+    // the step-9 20c6bffd: both gate reads live at function scope (the sticky blocks are
+    // nested inside if constexpr/if guards -- the :308 use needs the outer scope).
+    const unsigned lnd_early = landed ? __ldcv((const unsigned int*) (landed + ring)) : 0u;
+    const unsigned lnd_acq = landed ? ld_acquire_gpu((const unsigned int*) (landed + ring)) : 0xFFFFFFFFu;
     if constexpr (WAITC) {
         // the step-9 74f35ec7 ordering proof: the strip[2] mark (:200) fires BEFORE the
         // lnd_acq read (:264) -- landed[32] turns 32 between them. Snapshot the gate input
-        // FIRST (word 37 = the before-mark value) and lead the cpu gate with that.
-        const unsigned lnd_early = landed ? __ldcv((const unsigned int*) (landed + ring)) : 0u;
-        const unsigned lnd_acq = landed ? ld_acquire_gpu((const unsigned int*) (landed + ring)) : 0xFFFFFFFFu;   // the step-9 05c610c0: hoisted above the word-33/34 block
+        // FIRST (word 37 = the before-mark value; both reads hoisted to function scope).
         if (blockIdx.x == 0 && blockIdx.y == 0 && threadIdx.x == 0 && cseen_site2 &&
             __ldcv((const unsigned int*) (cseen_site2 + 2)) == 0u) {   // the step-9 strip site 2
             // STICKY: the FIRST ring's entry marks it (later rings clobbered the 32|site4 word)
