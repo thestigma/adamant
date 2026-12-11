@@ -119,6 +119,13 @@ bool Verifier::capture(int T, std::string& err) {
     return true;
 }
 
+// the step-9 v95: bumped per successful cudaGraphInstantiate; the recorder passes it as
+// the combine's gstamp tail arg (the landed :154 tail-arg class) so the kernel's
+// strip[61] witness names WHICH captured generation is replaying -- the v60 dump proved
+// the combine(33) node EXISTS in the captured graph (graph_428_node_28) yet strip[41]=33
+// never lands: a stale T=32-class exec updated/replayed for the T=33 window names it
+unsigned g_basalt_graph_stamp = 0;
+
 bool Verifier::place_graph(cudaGraphExec_t& ex, bool& stale, cudaGraph_t graph, unsigned long long flags) {
     if (ex != nullptr && stale) {
         stale = false;
@@ -130,7 +137,9 @@ bool Verifier::place_graph(cudaGraphExec_t& ex, bool& stale, cudaGraph_t graph, 
     }
     stale = false;
     if (ex != nullptr) return true;
-    return cudaGraphInstantiateWithFlags(&ex, graph, flags) == cudaSuccess;
+    const cudaError_t v95e = cudaGraphInstantiateWithFlags(&ex, graph, flags);
+    if (v95e == cudaSuccess) ++g_basalt_graph_stamp;
+    return v95e == cudaSuccess;
 }
 
 }  // namespace basalt::core

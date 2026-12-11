@@ -151,7 +151,8 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
                                    const volatile uint32_t* tag_done = nullptr, uint32_t ring = 0,
                                    const volatile uint32_t* cpu_done = nullptr, unsigned* cpu_seen = nullptr,
                                    const float* __restrict__ sh_gate = nullptr, const DmRing* ring_hdr = nullptr,
-                                   volatile const unsigned* landed = nullptr) {   // the step-9 69d8c441 proof: the launcher's own witness (strip[14/15] = non-null) vs the kernel's strip[12] = -1 -- cudaLaunchKernelEx dropped the const unsigned* tail; the non-const-volatile twin class of m_strip/h_ring
+                                   volatile const unsigned* landed = nullptr,
+                                   unsigned gstamp = 0) {   // the step-9 v95: the instantiate generation   // the step-9 69d8c441 proof: the launcher's own witness (strip[14/15] = non-null) vs the kernel's strip[12] = -1 -- cudaLaunchKernelEx dropped the const unsigned* tail; the non-const-volatile twin class of m_strip/h_ring
     static_assert(!WAITC || (TAG && !DEP), "the CPU pool's word is waited for inside a plain launch");
     __shared__ int s_kind[16];
     // the next kernel (the hc read) may start its blocks and stage weights while this one waits
@@ -206,7 +207,18 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
         // combine(33) launched (investigate the gate); 32/1 -> combine(33) NEVER launched and
         // the stall is upstream on cs_ (the boolean was never the problem).
         if (blockIdx.x == 0 && blockIdx.y == 0 && threadIdx.x == 0 && cseen_site2)
+            // the step-9 v95: the graph-identity stamp -- strip[61] = the instantiate
+            // counter at the LAUNCH's time; v94's 14:55 run keeps strip[41]=32 (ring 33
+            // never entered) although the v60 dump's verify-T*.dot CONTAINS the
+            // combine(33) node (graph_428_node_28, topo 841): if the live execution's
+            // stamp differs from the dumped graph's, a stale instance is replaying
             *(volatile uint32_t*) (cseen_site2 + 41) = ring;
+            // the step-9 v95: the graph-identity stamp -- strip[61] = the instantiate
+            // generation passed as the tail arg (the landed :154 tail-arg class); the v60
+            // dump proved the combine(33) node EXISTS in the captured graph yet
+            // strip[41]=33 never lands: if the live replay's generation differs from the
+            // dumped graph's, a stale instance is running for the T=33 window
+            *(volatile uint32_t*) (cseen_site2 + 61) = gstamp;
         // the step-9 74f35ec7 ordering proof: the strip[2] mark (:200) fires BEFORE the
         // lnd_acq read (:264) -- landed[32] turns 32 between them. Snapshot the gate input
         // FIRST (word 37 = the before-mark value; both reads hoisted to function scope).
@@ -462,7 +474,7 @@ void dec_moe_combine(const float* parts, const float* peer_rows_m, const float* 
                      const volatile uint32_t* peer_done_m, const volatile uint32_t* host_flag_m, uint32_t ring,
                      void* stream, bool dep, const volatile uint32_t* tag_done, const volatile uint32_t* cpu_done,
                      unsigned* cpu_seen, const float* shared_gate, uint32_t* strip, const DmRing* ring_hdr,
-                     volatile const unsigned* landed) {
+                     volatile const unsigned* landed, unsigned gstamp) {   // the step-9 v95
     // the step-9 252a8540 proof: strip[12] = -1 (the hdr-null sentinel) -- instrument the
     // LAUNCHER's own view of the two pointers (host writes; the strip[4] class proves they land)
     // to separate "the recorder passed nullptr" from "cudaLaunchKernelEx dropped the tail args".
@@ -504,7 +516,7 @@ void dec_moe_combine(const float* parts, const float* peer_rows_m, const float* 
             // parent check() blames gdn_commit_lazy at capture time (the 503 shape) or at
             // replay (the 500 shape)
             const cudaError_t le = cudaLaunchKernelEx(&cfg, dm_combine4_kernel<10, false, true, true>, strip, parts, peer_rows_m, cpu_rows_m, plan,
-                                      weights, shared, output, n_embd, ki, tag_done, ring, cpu_done, cpu_seen, shared_gate, ring_hdr, landed);
+                                      weights, shared, output, n_embd, ki, tag_done, ring, cpu_done, cpu_seen, shared_gate, ring_hdr, landed, gstamp);
             if (strip) {
                 *(volatile uint32_t*) (strip + 46) = (uint32_t) le;
                 *(volatile uint32_t*) (strip + 47) = (uint32_t) (uintptr_t) landed;
@@ -515,13 +527,13 @@ void dec_moe_combine(const float* parts, const float* peer_rows_m, const float* 
         }
         else if (dep && tag_done != nullptr)
             (void) cudaLaunchKernelEx(&cfg, dm_combine4_kernel<10, true, true>, strip, parts, peer_rows_m, cpu_rows_m, plan, weights,
-                                      shared, output, n_embd, ki, tag_done, ring, none, nseen, shared_gate, ring_hdr, landed);
+                                      shared, output, n_embd, ki, tag_done, ring, none, nseen, shared_gate, ring_hdr, landed, gstamp);
         else if (dep)
             (void) cudaLaunchKernelEx(&cfg, dm_combine4_kernel<10, true>, strip, parts, peer_rows_m, cpu_rows_m, plan, weights,
-                                      shared, output, n_embd, ki, none, 0u, none, nseen, shared_gate, ring_hdr, landed);
+                                      shared, output, n_embd, ki, none, 0u, none, nseen, shared_gate, ring_hdr, landed, gstamp);
         else
             (void) cudaLaunchKernelEx(&cfg, dm_combine4_kernel<10, false>, strip, parts, peer_rows_m, cpu_rows_m, plan, weights,
-                                      shared, output, n_embd, ki, none, 0u, none, nseen, shared_gate, ring_hdr, landed);
+                                      shared, output, n_embd, ki, none, 0u, none, nseen, shared_gate, ring_hdr, landed, gstamp);
         const auto error = cudaGetLastError();
         if (error != cudaSuccess) throw std::runtime_error(cudaGetErrorString(error));
         return;
