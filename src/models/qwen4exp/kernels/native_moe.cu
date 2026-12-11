@@ -195,6 +195,10 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
     if constexpr (DEP) pdl_wait();
     bool pmark = false;
     if constexpr (WAITC) {
+        // the step-9 74f35ec7 ordering proof: the strip[2] mark (:200) fires BEFORE the
+        // lnd_acq read (:264) -- landed[32] turns 32 between them. Snapshot the gate input
+        // FIRST (word 37 = the before-mark value) and lead the cpu gate with that.
+        const unsigned lnd_early = landed ? __ldcv((const unsigned int*) (landed + ring)) : 0u;
         if (blockIdx.x == 0 && blockIdx.y == 0 && threadIdx.x == 0 && cseen_site2 &&
             *(const volatile uint32_t*) (cseen_site2 + 2) == 0u) {   // the step-9 strip site 2
             // STICKY: the FIRST ring's entry marks it (later rings clobbered the 32|site4 word)
@@ -265,12 +269,14 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
         // dm_ld_acquire primitive mode 2's spin trusts every layer). Word 36 = its value.
         const unsigned lnd_acq = landed ? ld_acquire_gpu((const unsigned int*) (landed + ring)) : 0xFFFFFFFFu;
         if (cseen_site2 && blockIdx.x == 0 && blockIdx.y == 0 && threadIdx.x == 0 &&
-            *(const volatile uint32_t*) (cseen_site2 + 36) == 0u)
+            *(const volatile uint32_t*) (cseen_site2 + 36) == 0u) {
             __stcg(cseen_site2 + 36, lnd_acq | 0x02400000u);   // the step-9: STICKY + __stcg
+            __stcg(cseen_site2 + 37, lnd_early | 0x02500000u);   // the before-mark snapshot
+        }
         // the step-9 ed580890 proof: strip[31] = 32 and strip[36] = 0x02400020 from ring 32's
         // OWN kernel (strip[2] = 32|site4) -- (lnd_acq >= ring) = (32 >= 32) evaluates FALSE in
         // codegen. The magnitude IS the arrival (landed[ring] stores the ring number): OR it.
-        const bool cpu = (lnd_acq != 0u) ||
+        const bool cpu = (lnd_early != 0u) || (lnd_acq != 0u) ||
                          (landed && __ldcv((const unsigned int*) (landed + ring)) >= ring) ||
                          __ldcv((const unsigned int*) &plan->counts[3]) > 0u ||
                          (hdr && ring_hdr->n_cpu > 0) || (hdr && ring_hdr->ring_counts[3] > 0);
