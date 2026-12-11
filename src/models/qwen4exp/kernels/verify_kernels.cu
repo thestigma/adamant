@@ -474,7 +474,14 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
             // st.release.sys mark lands on the page (the host D2H dump reads cseen=33) but
             // the .cv-class reader on the mapped BAR never re-fetches it, so the claim loop
             // exits on must-layers and tier_wait times out on the stale bare mark
-            const bool more = c < must || (stop != nullptr && *(const volatile uint32_t*) stop != stop_value);
+            // the step-9 v100: __ldcg (the L1-bypass .global hint the :335-era cpu_done
+            // reads use) on the claim loop's stop poll -- v99b's 15:26 dump reads
+            // 'pin 4294967295': the host's dm_note UINT32_MAX release DID land on the
+            // Portable page cseen now aliases, yet the commit's plain volatile poll kept
+            // returning the stale word (the GPU caches mapped-host lines in L1 and the
+            // host's PCIe write never invalidates them on this WDDM driver -- the same
+            // L1-stale mapped-memory class native_moe's :335 comment names)
+            const bool more = c < must || (stop != nullptr && __ldcg(stop) != stop_value);
             s_i = c < total && more ? (int) atomicAdd(claim, 1u) : total;
         }
         __syncthreads();
@@ -533,7 +540,12 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
     // first (the 'abort lazy commit tier wait' line is the watchdog's wait_abort_text
     // decode, not this site's). The proven host-landing witnesses (m_strip sites,
     // h_flag_) all use plain volatile loads -- the same class here
-    while (!tier_wait(v = *(const volatile uint32_t*) stop) && v != stop_value) {
+    // the step-9 v100: the tier_wait poll's read class -- v99b proved the host release
+    // lands on the same word the commit polls; the plain volatile keeps returning the
+    // L1-cached stale value (the :54-era v79 swap put volatile in where v55's __ldcv
+    // already failed -- both classes cache the mapped line; __ldcg is the third class,
+    // the one native_moe's cpu_done poll uses to recover immediately)
+    while (!tier_wait(v = __ldcg(stop)) && v != stop_value) {
         asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(tn));
         if (tn - tb > 60000000000ull) {   // 60 s (the step-9 probe): outlasts a cold first CPU-tier pool dispatch
             // the step-9 v85: the strip[57] witness MOVED before the aw-null branch --
