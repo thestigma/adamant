@@ -425,6 +425,17 @@ __device__ __forceinline__ unsigned ld_acquire_gpu_local(const unsigned* p) {
     return v;
 }
 constexpr uint64_t kLazyPfStep = 128 << 10;  // bytes a block requests before it looks at the stop word again
+// the step-9 v101: the ld.acquire.sys read class (native_moe's dm_ld_acquire twin) -- the
+// hardware ACQUIRE that pairs the combine's st.release.sys mark (E3's release/acquire
+// total order): v100 proved __ldcg (the L1-bypass .global hint) and v79's plain volatile
+// both keep returning the stale word although v99b's 'pin 4294967295' shows the host
+// release lands on the same Portable-page address
+__device__ __forceinline__ uint32_t v101_ld_acquire_sys(const uint32_t* p) {
+    uint32_t v;
+    asm volatile("ld.acquire.sys.global.u32 %0, [%1];" : "=r"(v) : "l"(p) : "memory");
+    return v;
+}
+
 __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayers a, int conv_blocks, CommitCtl* ctl,
                                                                   int must_layers, const uint32_t* stop,
                                                                   uint32_t stop_value, GdnLazyPf pf, uint32_t* strip) {
@@ -481,7 +492,7 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
             // returning the stale word (the GPU caches mapped-host lines in L1 and the
             // host's PCIe write never invalidates them on this WDDM driver -- the same
             // L1-stale mapped-memory class native_moe's :335 comment names)
-            const bool more = c < must || (stop != nullptr && __ldcg(stop) != stop_value);
+            const bool more = c < must || (stop != nullptr && v101_ld_acquire_sys(stop) != stop_value);   // the step-9 v101
             s_i = c < total && more ? (int) atomicAdd(claim, 1u) : total;
         }
         __syncthreads();
@@ -545,7 +556,7 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
     // L1-cached stale value (the :54-era v79 swap put volatile in where v55's __ldcv
     // already failed -- both classes cache the mapped line; __ldcg is the third class,
     // the one native_moe's cpu_done poll uses to recover immediately)
-    while (!tier_wait(v = __ldcg(stop)) && v != stop_value) {
+    while (!tier_wait(v = v101_ld_acquire_sys(stop)) && v != stop_value) {   // the step-9 v101: the .sys acquire class
         asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(tn));
         if (tn - tb > 60000000000ull) {   // 60 s (the step-9 probe): outlasts a cold first CPU-tier pool dispatch
             // the step-9 v85: the strip[57] witness MOVED before the aw-null branch --
