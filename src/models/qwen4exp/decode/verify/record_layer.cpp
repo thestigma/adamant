@@ -237,18 +237,15 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
                                                      // h_commit_ read innocent (identical
                                                      // v49 wedge), so the skip is the sole
                                                      // remaining replay-class lever
-        // the step-9 v65: the :216 skip scoped to the PLAIN-PDL pass (!v_.pdl_rec_) --
-        // the v24/v30/v41/v47 all-pass skips fired on the PDL capture too (the 'unjoined
-        // work' class), while v51's scoped skip ran on the RETIRED v46 ev_join_ fork edge;
-        // this is the final cross: dedicated lz_fork_ edge (v64) + scoped :216 skip +
-        // v56 mapped cseen + v53 mapped epoch + v59 Ex witnesses
-        if (!v_.pdl_rec_) {
-            v_.lz_forked_ = true;   // names the forked shape for the guarded waits
-            lz_open = false;
-        } else {
-            cudaStreamWaitEvent(cs, v_.lz_join_, 0);   // the PDL pass stays pre-cut
-            lz_open = false;
-        }
+        // the step-9 v72: BOTH :216 waits back to the EXACT pre-cut statement (the v65
+        // scoped skip on the v64 lz_fork_ edge wedged at 12:54, and v49's 11:39 / v54's
+        // 12:03 / v71's 13:16 prove the skip is the sole surviving trigger across every
+        // fork edge, cseen allocation and read/write class) -- this is the clean v49
+        // baseline (v46 fork + v53 mapped epoch + v60 dumps + v59/v67/v70 witnesses,
+        // v71 device cseen) for the next lever: the cycle must break at the COMMIT side
+        cudaStreamWaitEvent(cs, v_.lz_join_, 0);
+        v_.lz_forked_ = true;
+        lz_open = false;
     }
     float* xm = v_.mixed_;
     try {
