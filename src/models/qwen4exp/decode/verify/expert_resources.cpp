@@ -105,6 +105,17 @@ bool Verifier::dm_init(std::string& err) {
     d->rings = le_ - lb_;
     d->x_stride = (size_t) (T * N);
     d->xq_stride = (size_t) (T * (N / 32) * 36);
+    // the step-9 v99b: landed_pin's cudaHostAllocPortable allocation MOVED before the ok
+    // chain -- v99's :165 alias would have captured a null landed_pin (the :169 arm runs
+    // after the chain); the Portable page is the ONLY allocation a GPU->host store provably
+    // lands on (v98's 15:22 dump: 'pin 32' from the same :343 store that leaves cseen=0 on
+    // the mapped(4) v56 page AND on m_strip word 64 -- the same page whose sites 0..62 all
+    // land; the word-64 offset crosses a 4 KiB BAR granule the witness stores never touch)
+    d->landed_pin = nullptr;
+    if (cudaHostAlloc((void**) &d->landed_pin, DecMoe::kPinSlots * 4, cudaHostAllocPortable) != cudaSuccess) {
+        cudaGetLastError();
+        d->landed_pin = nullptr;
+    }
     bool ok = cudaMalloc((void**) &d->res0, (size_t) LE * 4) == cudaSuccess &&
               cudaMalloc((void**) &d->res1, (size_t) LE * 4) == cudaSuccess &&
               cudaMalloc((void**) &d->plan, sizeof(DmPlan)) == cudaSuccess &&
@@ -153,14 +164,22 @@ bool Verifier::dm_init(std::string& err) {
               // page the combine's st.release.sys :343 mark provably reaches (v67:
               // strip[51]=32); the commit's :133 stop pointer and the host's dm_begin
               // reset/dm_note release now hit the one word every witness class lands on
-              nullptr != (d->h_cseen = (uint32_t*) d->h_strip + 64) &&
-              nullptr != (d->cseen = (uint32_t*) d->m_strip + 64) &&
+              // the step-9 v99: cseen moves to the landed_pin Portable page (word 0 of
+              // the cudaHostAllocPortable allocation) -- v98's 15:22 run is the smoking
+              // gun: the SAME :343 volatile+fence store lands on landed_pin[0] ('pin 32'
+              // in the dump) while the m_strip+64 alias on the SAME page as every landing
+              // witness (strip[51]=32!) reads cseen=0: the word offset, not the page
+              // creation class, decides -- word 64 crosses a 4 KiB page boundary the
+              // WDDM BAR write-combining window treats as a separate coherence granule
+              // from the sites 0..62 the witnesses hammer; landed_pin is its own
+              // allocation, so word 0 is the only word (the :160 kPinSlots*4 page)
+              nullptr != (d->h_cseen = (uint32_t*) d->landed_pin) &&
+              nullptr != (d->cseen = (uint32_t*) d->landed_pin) &&
               cudaMalloc((void**) &d->landed, (size_t) (d->rings + 1) * 4) == cudaSuccess &&
               cudaMemset(d->landed, 0, (size_t) (d->rings + 1) * 4) == cudaSuccess;
-    if (ok && cudaHostAlloc((void**) &d->landed_pin, DecMoe::kPinSlots * 4, cudaHostAllocPortable) != cudaSuccess) {
-        cudaGetLastError();
-        d->landed_pin = nullptr;
-    }
+    // (v99b: landed_pin already allocated above; the failure path leaves it null and the
+    // h_cseen alias at :165 then names nullptr -- the dm_begin :30 / dm_note :79 arms
+    // null-check, and the v98 pin-mark store's 'if (pin_mark)' guard skips it)
     d->vram = -1;
     if (ok && hits_.slot_off != nullptr && hits_.n_slots > 0)
         ok = cudaMalloc((void**) &d->slot_off, (size_t) hits_.n_slots * 8) == cudaSuccess &&
