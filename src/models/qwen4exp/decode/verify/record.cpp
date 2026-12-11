@@ -27,9 +27,6 @@ using namespace verify_detail;
 // The stream is ordered pre(0) | post(0) pre(1) | post(1) pre(2) | ...: each layer's mixer and router, then its
 // experts and combine, with the next layer's mixer launched behind them.
 bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
-    // v19: NO cross-capture re-arm here (the v17 attempt) -- a cudaEventRecord on the LIVE
-    // cs_ outside any capture leaves a pending edge that EVERY later EndCapture reports as
-    // 'capturing stream has unjoined work', even for T=1 (the v1-v18 constant suspect).
     WindowRecorder recorder(*this, T, cs, err);
     return recorder.run();
 }

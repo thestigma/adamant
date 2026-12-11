@@ -119,11 +119,7 @@ bool Verifier::WindowRecorder::post(int64_t l) {
             // never receive its cs_ wait INSIDE this graph: 'capturing stream has unjoined
             // work' (the 09:19-09:32 shape). The commit's completion edge is the post()
             // ev_join_[l] join this fork sits above (graph-dump §6).
-            cudaEventRecord(v_.lz_join_, v_.lz_s_);   // v26: ALWAYS recorded (the 09:15
-                                                        // shape) -- a guarded record leaves
-                                                        // the :54 wait on a never-recorded
-                                                        // event ('unjoined work', the 10:24
-                                                        // v25 regression)
+            cudaEventRecord(v_.lz_join_, v_.lz_s_);
             lz_open = true;
             lz_forked = true;   // the step-9 v2 shape (bisected: v4's fork-below-:189 fixes the
                                  // 48-ring wedge but deterministically crashes mtp prefill at
