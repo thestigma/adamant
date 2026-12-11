@@ -413,6 +413,17 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_finish_kernel(GdnCommitLay
 // item of the first `must_layers`, then more while *stop != stop_value.  A block claims only after that check, and
 // commits every item it claims.
 constexpr int kLazyPfBlocks = 32;          // the blocks that read ahead into L2
+// the step-9: the combine's cseen mark lands via st_release_gpu (native_moe.cu:131, st.release.sys
+// since d7c2c183); the commit's reader needs the matching ACQUIRE semantics -- __ldcg (.cg =
+// L1-only, non-coherent) let the claim-loop's read be CSE'd into the tier_wait loop (the
+// 9aa6c11f strip[8] = 33-mark vs strip[2] = 32|pmark split cannot otherwise coexist). The
+// engine's own cross-block arrival idiom (pk_moe.cuh:33 -- not visible from this TU, so a
+// local twin).
+__device__ __forceinline__ unsigned ld_acquire_gpu_local(const unsigned* p) {
+    unsigned v;
+    asm volatile("ld.acquire.gpu.global.u32 %0, [%1];" : "=r"(v) : "l"(p) : "memory");
+    return v;
+}
 constexpr uint64_t kLazyPfStep = 128 << 10;  // bytes a block requests before it looks at the stop word again
 __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayers a, int conv_blocks, CommitCtl* ctl,
                                                                   int must_layers, const uint32_t* stop,
@@ -434,7 +445,7 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
             // strip[2] = 32|pmark split cannot otherwise coexist) -- ld.acquire.gpu is the
             // engine's own cross-block arrival primitive (pk_moe.cuh:33, :359's "arrival can
             // be lost to the reset race" comment says the same about .cg-class loads).
-            const bool more = c < must || (stop != nullptr && ld_acquire_gpu(stop) != stop_value);
+            const bool more = c < must || (stop != nullptr && ld_acquire_gpu_local(stop) != stop_value);
             s_i = c < total && more ? (int) atomicAdd(claim, 1u) : total;
         }
         __syncthreads();
@@ -486,7 +497,7 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
     asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(tn));
     const unsigned long long tb = tn;
     uint32_t v;
-    while (!tier_wait(v = ld_acquire_gpu(stop)) && v != stop_value) {   // the step-9: acquire pairs the combine's st.release.sys
+    while (!tier_wait(v = ld_acquire_gpu_local(stop)) && v != stop_value) {   // the step-9: acquire pairs the combine's st.release.sys
         asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(tn));
         if (tn - tb > 60000000000ull) {   // 60 s (the step-9 probe): outlasts a cold first CPU-tier pool dispatch
             if (aw != nullptr && atomicCAS((unsigned long long*) aw, 0ull,
@@ -504,7 +515,7 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
     if (!tier_wait(v)) {
         for (unsigned i = 0; i < 4096u; ++i) {   // ~1 s extra grace, bounded, no new channel
             __nanosleep(256);
-            if (tier_wait(v = ld_acquire_gpu(stop))) break;
+            if (tier_wait(v = ld_acquire_gpu_local(stop))) break;
             asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(tn));
             if (tn - tb > 61000000000ull) break;
         }
