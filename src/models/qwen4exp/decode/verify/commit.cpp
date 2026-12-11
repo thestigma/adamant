@@ -115,7 +115,15 @@ bool Verifier::capture_commit(std::string& err) {
         if (prof_on_) gpu_stamp(prof_, (int) (g.n_layers * kProfPer + 3), cm_);
         const int64_t nG = g.n_gdn_layers();
         copy_i32_from_mapped(commit_, m_commit_, 2 + MT + nG, cm_);
-        gdn_commit_begin(commit_ctl_, m_commit_ + 2 + MT + nG, m_pend_, cm_);
+        // the step-9 v53: the begin kernel reads the MAPPED host word (h_commit_) instead of
+        // the device alias (m_commit_) -- the graph-dump cycle's surviving edge: the commit
+        // graph's FIRST node spins on *epoch_src for the next window's epoch, which the host
+        // publishes (commit.cpp:191) only AFTER the current window's cs_ sync completes --
+        // and that sync waits on the combine the forking window's skipped lz_join_ left
+        // reachable only through the commit (combine <- ... <- commit_begin <- epoch <-
+        // host <- sync <- combine: the cross-window close). A volatile read of the mapped
+        // page is the proven host->GPU doorbell idiom (raise_flag/h_flag_).
+        gdn_commit_begin(commit_ctl_, h_commit_ + 2 + MT + nG, m_pend_, cm_);
         int64_t qsa_index = 0;
         for (int64_t l = 0; l < lb_; ++l) qsa_index += is_qsa_layer(g, l) ? 1 : 0;
         {   // every QSA layer's indexer appends in one launch, every GDN layer's replay in another
