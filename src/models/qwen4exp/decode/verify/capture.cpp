@@ -50,21 +50,10 @@ bool Verifier::capture(int T, std::string& err) {
                      why.c_str());
         (void) cudaGetLastError();
         pdl_off_ = true;
-        // the step-9 cut's capture-shape prerequisite, SCOPED: the discarded PDL capture set
-        // lz_forked_, and the recursive plain capture shares record_moe's per-call lz_open
-        // frame state -- without this reset the retry's :220 wait skips and end capture sees
-        // 'unjoined work' (09:19/09:25). Restored after the recursion: the NEXT window's
-        // PDL attempt sees the pre-cycle shape (07:24-verified). NEVER destroy
-        // lz_fork_/lz_join_ (lifecycle.cpp:352 creates them once -- the 08:21-09:11 sticky
-        // 'previous error during capture' cluster was a destroyed handle).
-        const bool lzf_pre = lz_forked_;
-        lz_forked_ = false;
         if (exec_t != nullptr) cudaGraphExecDestroy(exec_t);
         exec_t = nullptr;
         stale_t = false;
-        const bool r = capture(T, err);
-        lz_forked_ = lzf_pre;
-        return r;
+        return capture(T, err);
     };
     if (cudaStreamBeginCapture(cs_, cudaStreamCaptureModeThreadLocal) != cudaSuccess) {
         err = "verify: begin capture failed";

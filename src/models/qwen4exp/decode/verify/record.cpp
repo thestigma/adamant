@@ -27,15 +27,6 @@ using namespace verify_detail;
 // The stream is ordered pre(0) | post(0) pre(1) | post(1) pre(2) | ...: each layer's mixer and router, then its
 // experts and combine, with the next layer's mixer launched behind them.
 bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
-    // the step-9 cut's capture prerequisite: a DISCARDED PDL capture may have recorded
-    // lz_fork_/lz_join_ (at the :104 fork) without their cs_ join ever entering the graph --
-    // the event then stays pending across captures and the NEXT window's end capture fails
-    // 'capturing stream has unjoined work' (the 09:19/09:25/09:29 shape; invisible pre-cut
-    // because nothing read lz_forked_). Re-arm OUTSIDE the capture (BeginCapture runs after
-    // record_window returns in capture.cpp:58/76): a re-Record on the live stream clears the
-    // pending state, so each window starts with clean fork/join events.
-    if (lz_fork_ && !lz_forked_) cudaEventRecord(lz_fork_, cs_);
-    if (lz_join_ && !lz_forked_) cudaEventRecord(lz_join_, cs_);
     WindowRecorder recorder(*this, T, cs, err);
     return recorder.run();
 }

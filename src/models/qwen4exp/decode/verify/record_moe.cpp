@@ -114,8 +114,17 @@ bool Verifier::WindowRecorder::post(int64_t l) {
                             lazy_layer(l + 1) ? (int) (gdn_idx[(size_t) (l + 1)] - gdn_first) : 0,
                             v_.dm_->tags ? v_.dm_->cseen : nullptr, ring, v_.lz_s_, v_.fin_blocks_, &pf,
                             (uint32_t*) v_.dm_->m_strip);
-            cudaEventRecord(v_.lz_join_, v_.lz_s_);
-            lz_open = true;
+            // the step-9 v12 fork: NO cudaEventRecord(lz_join_) for the :104-forked shape --
+            // the pre() guards skip their lz_join_ waits, so a recorded join event would
+            // never receive its cs_ wait INSIDE this graph: 'capturing stream has unjoined
+            // work' (the 09:19-09:32 shape). The commit's completion edge is the post()
+            // ev_join_[l] join this fork sits above (graph-dump §6).
+            if (!v_.lz_forked_) cudaEventRecord(v_.lz_join_, v_.lz_s_);
+            if (!v_.lz_forked_) lz_open = true;   // v13: the forked shape NEVER opens
+            // lz_open -- every later post() would re-Record lz_fork_ into an unjoined
+            // wait_event edge (the 09:19-09:36 'unjoined work' constant, through v1-v12
+            // variants). The pre() guards skip their waits for lz_forked_; the plain-
+            // PDL shape (flag false pre-cut) keeps the full v2 state machine.
             lz_forked = true;   // the step-9 v2 shape (bisected: v4's fork-below-:189 fixes the
                                  // 48-ring wedge but deterministically crashes mtp prefill at
                                  // stream-sync -- v2 is the only cut proven cycle-free AND
