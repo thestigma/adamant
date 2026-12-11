@@ -250,7 +250,10 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
         // back-edge drops while the run()-tail :54 join keeps the side stream joined for
         // EndCapture, and v49's 11:39 proves the ev_join_ fork edge itself completes
         // (join[32]='r'), so the commit's start is satisfied without the mid-window drain
-        if (!v_.lz_forked_) cudaStreamWaitEvent(cs, v_.lz_join_, 0);
+        // the step-9 v82: the :216 wait back to pre-cut (v81's 14:10 'unjoined work'
+        // re-proves the mid-window skip breaks EndCapture; the v46/v49/v72b line shows
+        // ONLY the :54-tail skip joins) -- the v73 shape + v81's :240 ev_ring_join_ guard
+        cudaStreamWaitEvent(cs, v_.lz_join_, 0);
         v_.lz_forked_ = true;
         lz_open = false;
     }
