@@ -40,6 +40,9 @@ struct DmRing {
     // combine's cpu/pmark gate reads it, while rows/ptr/kind keep using the device plan
     // (behind the :203 ev_ring_join_ wait).
     int32_t ring_counts[4];
+    int32_t pad2[3] = {};   // the step-9: keep sizeof(DmRing) a multiple of 16 -- the WC change
+                            // (a7d05620) exposed the 548 B stride: h_ring + ring misaligns the
+                            // kernels' uint4 ids/kind copies (illegal memory access at ring 1)
 };
 
 /// CUDA0's grouped plan (native_expert_grouped's lists) and every entry's tier, on the device.
