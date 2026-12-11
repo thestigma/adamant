@@ -145,7 +145,16 @@ bool Verifier::dm_init(std::string& err) {
               // dm_begin :30 and dm_note :79 already null-check); the surviving wedge
               // trigger is the :216/:54 skip itself (v49/v54/v64/v65 wedges all pre-date
               // the remap), which the next bisect removes.
-              cudaMalloc((void**) &d->cseen, 4) == cudaSuccess && cudaMemset(d->cseen, 0, 4) == cudaSuccess &&
+              // the step-9 v94: cseen re-aliased to word 64 of the PROVEN m_strip page --
+              // v71's 'a GPU->host store NEVER lands on a new allocation' inference was
+              // itself an artifact: the v68/v70 runs' strip[53/56]-style witnesses later
+              // proved the *store site* class (v90: 53/54/55/56 all land on dm_->h_strip),
+              // so the surviving difference is cseen's own cudaMalloc page vs the strip
+              // page the combine's st.release.sys :343 mark provably reaches (v67:
+              // strip[51]=32); the commit's :133 stop pointer and the host's dm_begin
+              // reset/dm_note release now hit the one word every witness class lands on
+              nullptr != (d->h_cseen = (uint32_t*) d->h_strip + 64) &&
+              nullptr != (d->cseen = (uint32_t*) d->m_strip + 64) &&
               cudaMalloc((void**) &d->landed, (size_t) (d->rings + 1) * 4) == cudaSuccess &&
               cudaMemset(d->landed, 0, (size_t) (d->rings + 1) * 4) == cudaSuccess;
     if (ok && cudaHostAlloc((void**) &d->landed_pin, DecMoe::kPinSlots * 4, cudaHostAllocPortable) != cudaSuccess) {
