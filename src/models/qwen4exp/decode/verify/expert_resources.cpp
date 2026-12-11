@@ -135,15 +135,17 @@ bool Verifier::dm_init(std::string& err) {
               // m_strip): the combine's .sys release lands where the commit's volatile read
               // re-fetches, dm_begin's reset (:30) and dm_note's UINT32_MAX release (:73)
               // hit the SAME word; h_cseen names the host view for those arms.
-              // the step-9 v68: cseen lives INSIDE the proven m_strip page (word 64 -- the
-              // v67 run proved strip[51]=32 LANDS while the separate mapped(4) page reads
-              // cseen=0 for the SAME store site: per-allocation mapped-page coherence
-              // variance on this WDDM driver; every m_strip witness word lands, so the
-              // combine's mark and the commit's poll both use the strip's device alias.
-              // h_cseen names the host view (dm_begin reset :30, dm_note release :79) and
-              // the E4 scratch (words 16-23) plus sites 0..51 stay clear of word 64.
-              nullptr != (d->h_cseen = (uint32_t*) d->h_strip + 64) &&
-              nullptr != (d->cseen = (uint32_t*) d->m_strip + 64) &&
+              // the step-9 v71: v56/v68's cseen remapping RETIRED -- v67 proved the mark
+              // lands on m_strip (strip[51]=32) yet the mapped(4) page read 0, v68 moved
+              // cseen onto word 64 of the SAME proven page and v70's identity witnesses
+              // (strip[24]==strip[52]) still dump cseen=0: a GPU->host store NEVER lands on
+              // a *new* cudaHostAllocMapped allocation under this WDDM driver (the v56
+              // change was never the wedge's cause -- every v1-v55 run already had a
+              // device cseen). Back to the pre-6.4 plain device word (h_cseen=nullptr:
+              // dm_begin :30 and dm_note :79 already null-check); the surviving wedge
+              // trigger is the :216/:54 skip itself (v49/v54/v64/v65 wedges all pre-date
+              // the remap), which the next bisect removes.
+              cudaMalloc((void**) &d->cseen, 4) == cudaSuccess && cudaMemset(d->cseen, 0, 4) == cudaSuccess &&
               cudaMalloc((void**) &d->landed, (size_t) (d->rings + 1) * 4) == cudaSuccess &&
               cudaMemset(d->landed, 0, (size_t) (d->rings + 1) * 4) == cudaSuccess;
     if (ok && cudaHostAlloc((void**) &d->landed_pin, DecMoe::kPinSlots * 4, cudaHostAllocPortable) != cudaSuccess) {
