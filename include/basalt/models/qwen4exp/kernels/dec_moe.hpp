@@ -304,6 +304,6 @@ void dec_moe_combine(const float* parts, const float* peer_rows_m, const float* 
                      void* stream, bool dep = false, const volatile uint32_t* tag_done = nullptr,
                      const volatile uint32_t* cpu_done = nullptr, unsigned int* cpu_seen = nullptr,
                      const float* shared_gate = nullptr, uint32_t* strip = nullptr,
-                     const DmRing* ring_hdr = nullptr);
+                     const DmRing* ring_hdr = nullptr, const unsigned* landed = nullptr);
 
 }  // namespace basalt::kernels

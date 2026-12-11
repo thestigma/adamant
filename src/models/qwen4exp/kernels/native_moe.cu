@@ -150,7 +150,8 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
                                    float* __restrict__ output, int64_t n_embd, int k,
                                    const volatile uint32_t* tag_done = nullptr, uint32_t ring = 0,
                                    const volatile uint32_t* cpu_done = nullptr, unsigned* cpu_seen = nullptr,
-                                   const float* __restrict__ sh_gate = nullptr, const DmRing* ring_hdr = nullptr) {
+                                   const float* __restrict__ sh_gate = nullptr, const DmRing* ring_hdr = nullptr,
+                                   const unsigned* landed = nullptr) {
     static_assert(!WAITC || (TAG && !DEP), "the CPU pool's word is waited for inside a plain launch");
     __shared__ int s_kind[16];
     // the next kernel (the hc read) may start its blocks and stage weights while this one waits
@@ -211,31 +212,18 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
         // ring 35 while the commit dies at 33), so this loop cannot deadlock -- it just waits for
         // the store to propagate to the GPU's sysmem view.
         const bool hdr = ring_hdr != nullptr;
-        // the step-9 24cc8620 proof: strip[2] = 32|0x40000 (pmark) means the plan->counts[3] read at
-        // entry was ALREADY 0 -- the :64 a.plan->counts[3] write rides the SIDE stream (a.ring) and
-        // trails the combine's cs_ launch; the mapped header's n_cpu is the field mode 1's main-path
-        // block writes (the host dump proves it lands). Check the header FIRST, then the device plan.
-        unsigned int ncpu = hdr ? __ldcg((const unsigned int*) &ring_hdr->n_cpu) : 0u;
-        if (ncpu == 0u && !hdr) ncpu = (unsigned) plan->counts[3];
-        unsigned long long tn0 = 0;
-        asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(tn0));
-        if (hdr && ncpu == 0u) {
-            for (unsigned i = 0; i < 20000u; ++i) {   // ~5 s max at 256 ns
-                __nanosleep(256);
-                // the step-9 E7 final form: __ldcg through a NON-volatile pointer -- the exact
-                // x_m idiom (dec_moe_kernels.cuh:123 a.x_m plain float* written by mode 1, read
-                // by mode 2 via __ldcg). The volatile-qualified cast forced a strong .cv load on
-                // the mapped sysmem (the one combination Qwen4Max 7 flagged as untested -- and
-                // the only remaining difference from the proven path).
-                ncpu = __ldcg((const unsigned int*) (const void*) &ring_hdr->n_cpu);
-                if (ncpu > 0u) break;
-                unsigned long long tn;
-                asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(tn));
-                if (tn - tn0 > 5000000000ull) break;
-            }
-        }
-        const bool cpu = ncpu > 0u;
-        pmark = !cpu && (hdr ? __ldcg((const unsigned int*) &ring_hdr->n_peer) > 0u : plan->counts[2] > 0);
+        uint32_t wv = 0u;   // the step-9: hoisted for the poll mirrors below
+        // the step-9 gate (the landed channel): mode 1's :112 st.release.gpu publishes s_ncpu
+        // into landed[ring] -- DEVICE memory, the same per-ring array mode 2's :359
+        // dm_ld_acquire spin waits on every layer (the engine's proven host-of-truth device
+        // channel). The mapped-sysmem n_cpu (every variant: volatile, __ldcg, WC, Portable,
+        // bounded retry) and the side-stream DmPlan::counts[3] all demonstrably trail the
+        // combine's read on this WDDM driver (strip[2] = 32|pmark while the host dump reads
+        // n_cpu = 80). The ring is <= rings-1, inside the (rings+1)-word allocation.
+        const bool cpu = landed != nullptr ? dm_ld_acquire_gpu(landed + ring) > 0u
+                                           : (hdr ? ring_hdr->n_cpu > 0 : plan->counts[3] > 0);
+        pmark = !cpu && (landed != nullptr ? plan->counts[2] > 0
+                                           : (hdr ? ring_hdr->n_peer > 0 : plan->counts[2] > 0));
         // the step-9 a90fc15d proof: mode 1's :98-101 counts[0]/[2] stores land (strip[1] = 40 groups,
         // pmark = 33|0x40000000 needs counts[2] = 1) while counts[3] = s_ncpu stays 0 at the combine's
         // read -- and the :64 a.plan->counts[3] write is the SIDE stream's separate DmPlan (the ring
@@ -351,16 +339,16 @@ void dec_moe_combine(const float* parts, const float* peer_rows_m, const float* 
         unsigned* nseen = nullptr;
         if (cpu_done != nullptr)
             (void) cudaLaunchKernelEx(&cfg, dm_combine4_kernel<10, false, true, true>, strip, parts, peer_rows_m, cpu_rows_m, plan,
-                                      weights, shared, output, n_embd, ki, tag_done, ring, cpu_done, cpu_seen, shared_gate, ring_hdr);
+                                      weights, shared, output, n_embd, ki, tag_done, ring, cpu_done, cpu_seen, shared_gate, ring_hdr, landed);
         else if (dep && tag_done != nullptr)
             (void) cudaLaunchKernelEx(&cfg, dm_combine4_kernel<10, true, true>, strip, parts, peer_rows_m, cpu_rows_m, plan, weights,
-                                      shared, output, n_embd, ki, tag_done, ring, none, nseen, shared_gate, ring_hdr);
+                                      shared, output, n_embd, ki, tag_done, ring, none, nseen, shared_gate, ring_hdr, landed);
         else if (dep)
             (void) cudaLaunchKernelEx(&cfg, dm_combine4_kernel<10, true>, strip, parts, peer_rows_m, cpu_rows_m, plan, weights,
-                                      shared, output, n_embd, ki, none, 0u, none, nseen, shared_gate, ring_hdr);
+                                      shared, output, n_embd, ki, none, 0u, none, nseen, shared_gate, ring_hdr, landed);
         else
             (void) cudaLaunchKernelEx(&cfg, dm_combine4_kernel<10, false>, strip, parts, peer_rows_m, cpu_rows_m, plan, weights,
-                                      shared, output, n_embd, ki, none, 0u, none, nseen, shared_gate, ring_hdr);
+                                      shared, output, n_embd, ki, none, 0u, none, nseen, shared_gate, ring_hdr, landed);
         const auto error = cudaGetLastError();
         if (error != cudaSuccess) throw std::runtime_error(cudaGetErrorString(error));
         return;
