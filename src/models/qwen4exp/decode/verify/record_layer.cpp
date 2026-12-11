@@ -462,7 +462,20 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
             err = std::string("verify shared expert: ") + e.what();
             return false;
         }
-        if (sh_fork) cudaEventRecord(v_.ev_join_[(size_t) (l - v_.lb_)], sh_stream);
+        if (sh_fork) {
+            cudaEventRecord(v_.ev_join_[(size_t) (l - v_.lb_)], sh_stream);
+            // the step-9 GLM L2-corrected: word 45 = l+1 (+0x80000000 if ev_rg_ pending,
+            // +0x40000000 if ev_sh2_ pending) at the ev_join_[l] record site. These two events
+            // are queried OUTSIDE the just-captured edge, so their state is replay-true --
+            // naming whether the shared chain's upstream fork edges were live when the
+            // never-completing ev_join_[32] was recorded.
+            if (v_.dm_ != nullptr && v_.dm_->h_strip != nullptr && l - v_.lb_ >= 0 &&
+                (size_t) (l - v_.lb_) < v_.ev_join_.size()) {
+                uint32_t w45 = (uint32_t) (l + 1);
+                if (v_.ev_rg_ != nullptr && cudaEventQuery(v_.ev_rg_) == cudaErrorNotReady) { cudaGetLastError(); w45 |= 0x80000000u; }
+                if (v_.ev_sh2_ != nullptr && cudaEventQuery(v_.ev_sh2_) == cudaErrorNotReady) { cudaGetLastError(); w45 |= 0x40000000u; }
+                *(volatile uint32_t*) (v_.dm_->h_strip + 45) = w45;
+            }
         }
     }
     // dm: the route kernel wrote nat_xq_ (q8_1 rows); a float-row layer's grouped call and a tile layer's gate/up read
