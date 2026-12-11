@@ -429,7 +429,11 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
             // the step-9 E7 leg 3: stop = cseen is a MAPPED HOST word since 6.4 -- __ldcg on
             // sysmem is the untested combination the rest of the engine avoids; plain volatile
             // matches every other host-word poll (dm_wait_kernel, serve_poll).
-            const bool more = c < must || (stop != nullptr && *(const volatile uint32_t*) stop != stop_value);
+            const bool more = c < must || (stop != nullptr && __ldcg(stop) != stop_value);   // the step-9
+            // E7 2x2 completion: d7c2c183 shipped st.release.sys + volatile-read, a37375b6 shipped
+            // st.release.gpu + __ldcg-read -- the untested pair is st.release.sys (native_moe.cu:131,
+            // the strip[8] word proves the store EXECUTES) + __ldcg here (the combine's own strip[9]
+            // poll proves __ldcg lands on this mapped page within seconds).
             s_i = c < total && more ? (int) atomicAdd(claim, 1u) : total;
         }
         __syncthreads();
@@ -481,7 +485,7 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
     asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(tn));
     const unsigned long long tb = tn;
     uint32_t v;
-    while (!tier_wait(v = *(const volatile uint32_t*) stop) && v != stop_value) {   // the step-9 E7 leg 3 (mapped-host word)
+    while (!tier_wait(v = __ldcg(stop)) && v != stop_value) {   // the step-9 E7 2x2: sys-release + ldcg-read
         asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(tn));
         if (tn - tb > 60000000000ull) {   // 60 s (the step-9 probe): outlasts a cold first CPU-tier pool dispatch
             if (aw != nullptr && atomicCAS((unsigned long long*) aw, 0ull,
@@ -499,7 +503,7 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
     if (!tier_wait(v)) {
         for (unsigned i = 0; i < 4096u; ++i) {   // ~1 s extra grace, bounded, no new channel
             __nanosleep(256);
-            if (tier_wait(v = *(const volatile uint32_t*) stop)) break;
+            if (tier_wait(v = __ldcg(stop))) break;
             asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(tn));
             if (tn - tb > 61000000000ull) break;
         }
