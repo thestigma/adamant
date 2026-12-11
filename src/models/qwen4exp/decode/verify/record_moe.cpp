@@ -105,6 +105,22 @@ bool Verifier::WindowRecorder::post(int64_t l) {
                 pf.ids = v_.ids_; pf.n_ids = n * (int) K; pf.n_expert = (int) g.n_expert; pf.ptab = v_.dm_->ptab0 + l * g.n_expert;
             }
         }
+        // the step-9 v11: [D]'s waits BEFORE the fork -- 933d7bb8 (fork -> [D]) and 35dc170f
+        // ([D] after fork) both fail capture with 'capturing stream has unjoined work', so the
+        // commit's mapped-word tier_wait is only capture-legal when ev_join_[l] is already
+        // joined on cs_ at the lz_fork_ record. Order: :189 -> [D] -> fork -> [B]. The waits
+        // depend only on pre()'s side branches, so the hoist cannot create a cycle; 930f3077
+        // convicted [D] at the post() tail (42 = 33, 43 = 0).
+        if (lz_next && !v_.device_plan_ && !v_.prof_on_ && (v_.sh_hi_ != nullptr || v_.sh_cs_ != nullptr) &&
+            v_.ev_fork_ != nullptr &&
+            l - v_.lb_ >= 0 && (size_t) (l - v_.lb_) < v_.ev_join_.size() &&
+            v_.ev_join_[(size_t) (l - v_.lb_)] != nullptr) {
+            cudaStreamWaitEvent(cs, v_.ev_join_[(size_t) (l - v_.lb_)], 0);
+            basalt::kernels::strip_stamp(v_.dm_->h_strip + 43, ring + 1u, cs);
+            if (ring_fork) cudaStreamWaitEvent(cs, v_.ev_ring_join_, 0);   // the ring's launch
+            if (ring_fork)
+                basalt::kernels::strip_stamp(v_.dm_->h_strip + 44, ring + 1u, cs);
+        }
         if (lz_next) {
             cudaEventRecord(v_.lz_fork_, cs);
             cudaStreamWaitEvent(v_.lz_s_, v_.lz_fork_, 0);
@@ -115,22 +131,6 @@ bool Verifier::WindowRecorder::post(int64_t l) {
             cudaEventRecord(v_.lz_join_, v_.lz_s_);
             lz_open = true;
             lz_forked = true;
-        }
-        // the step-9 GLM §4 cut v10b: [D]'s waits hoisted from post()'s tail to immediately
-        // BELOW the :104 lz fork -- still above the [B] experts call (930f3077 convicted [D]:
-        // word 42 = 33 while word 43 = 0), but BELOW the fork so the captured lz_s_ never
-        // inherits an unjoined ev_join_[l] (933d7bb8: 'capturing stream has unjoined work').
-        // The waits depend only on pre()'s side branches (ev_fork_ recorded in pre), so the
-        // reorder cannot create a cycle.
-        if (lz_next && !v_.device_plan_ && !v_.prof_on_ && (v_.sh_hi_ != nullptr || v_.sh_cs_ != nullptr) &&
-            v_.ev_fork_ != nullptr &&
-            l - v_.lb_ >= 0 && (size_t) (l - v_.lb_) < v_.ev_join_.size() &&
-            v_.ev_join_[(size_t) (l - v_.lb_)] != nullptr) {
-            cudaStreamWaitEvent(cs, v_.ev_join_[(size_t) (l - v_.lb_)], 0);
-            basalt::kernels::strip_stamp(v_.dm_->h_strip + 43, ring + 1u, cs);
-            if (ring_fork) cudaStreamWaitEvent(cs, v_.ev_ring_join_, 0);   // the ring's launch
-            if (ring_fork)
-                basalt::kernels::strip_stamp(v_.dm_->h_strip + 44, ring + 1u, cs);
         }
         if (glue_on) {
             DmGlueArgs ga;
