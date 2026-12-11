@@ -1092,6 +1092,15 @@ void gdn_commit_layers_seg(const GdnCommitSeg& a, void* stream, int blocks) {
 }
 
 void gdn_commit_begin(CommitCtl* ctl, const int32_t* epoch, uint32_t* begun, void* stream) {
+    // the step-9 v75: the T=1 PDL capture's PRE-EXISTING 'unjoined work' failure (the
+    // 07:24/09:15 logs: a warning, then the legacy recursion re-captured plain and
+    // SUCCEEDED) leaves a sticky error on the thread; commit.cpp:127's check() then
+    // attributes it to gdn_commit_begin ('operation failed due to a previous error during
+    // capture', the 503 class) and capture_commit fails BEFORE any release_gpu_waits runs
+    // (v74: strip[53/54/55]=0 -- the release never executed, yet 'waits were released'
+    // printed via the watchdog path). Absorb the pre-launch sticky state: the launch's own
+    // error is still caught by the check, only a PREVIOUS error is cleared.
+    (void) cudaGetLastError();
     gdn_commit_begin_kernel<<<1, 1, 0, (cudaStream_t) stream>>>(ctl, epoch, begun);
     check("gdn_commit_begin");
 }
