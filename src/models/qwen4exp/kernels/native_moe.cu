@@ -463,7 +463,15 @@ void dec_moe_combine(const float* parts, const float* peer_rows_m, const float* 
         cfg.blockDim = dim3(128);
         cfg.stream = static_cast<cudaStream_t>(stream);
         cfg.attrs = at;
-        cfg.numAttrs = dep ? 1 : 0;
+        // the step-9 v63: force numAttrs=0 (no ProgrammaticStreamSerialization attr on the
+        // CPU-tier combine's cudaLaunchKernelEx) -- word 41=32 proves ring 33's combine
+        // NEVER ENTERS despite v59's le=0 (the launch SUCCEEDED): a PDL-programmatic
+        // submission parks 'ready' until its predecessor's pdl_trigger, and no node in the
+        // captured graph ever triggers it for the side-stream-fed ring (the commit's
+        // wait_event edges carry no trigger) -- the combine is then invisible to cs_'s
+        // serial order: the lazy commit times out on kind 32 and the host flag stays 33.
+        // The plain attr-less Ex launch submits like <<<>>>: strictly stream-ordered.
+        cfg.numAttrs = 0;
         const int ki = int(k);
         const volatile uint32_t* none = nullptr;
         unsigned* nseen = nullptr;
