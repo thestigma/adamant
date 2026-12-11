@@ -453,7 +453,14 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
             // strip[2] = 32|pmark split cannot otherwise coexist) -- ld.acquire.gpu is the
             // engine's own cross-block arrival primitive (pk_moe.cuh:33, :359's "arrival can
             // be lost to the reset race" comment says the same about .cg-class loads).
-            const bool more = c < must || (stop != nullptr && __ldcv(stop) != stop_value);   // the step-9: .cv refresh class (the :154 idiom) -- the 7a990e29 strip[8]/strip[9] proof the mark lands in microseconds; .cg/acquire readers never re-fetch it
+            // the step-9 v55: plain volatile on the MAPPED HOST word (cseen) -- the :447
+            // comment already names 'plain volatile matches every other host-word poll
+            // (dm_wait_kernel, serve_poll)'; __ldcv on sysmem is the documented-avoided
+            // combination and the kind-32 signature's surviving read path: the combine's
+            // st.release.sys mark lands on the page (the host D2H dump reads cseen=33) but
+            // the .cv-class reader on the mapped BAR never re-fetches it, so the claim loop
+            // exits on must-layers and tier_wait times out on the stale bare mark
+            const bool more = c < must || (stop != nullptr && *(const volatile uint32_t*) stop != stop_value);
             s_i = c < total && more ? (int) atomicAdd(claim, 1u) : total;
         }
         __syncthreads();
