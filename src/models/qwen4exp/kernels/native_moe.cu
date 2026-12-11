@@ -249,7 +249,7 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
         // step-9: cseen_site2 IS the strip base in this scope (the :198 site-2 idiom). STICKY:
         // only the FIRST ring's kernel writes (5536b98c: strip[2] = 32|site4 vs strip[33] =
         // cpu TRUE cannot coexist -- the next ring's combine clobbered the witnesses).
-            if (__ldcv((const unsigned int*) (cseen_site2 + 31)) == 0u) {   // the step-9 d02b3bb7:
+            if (ld_acquire_gpu((const unsigned int*) (cseen_site2 + 31)) == 0u) {   // the step-9 d02b3bb7:
                 // STICKY again -- if the dump shows ring != 32, the aborting ring 32's combine
                 // NEVER entered this instantiation (the PDL/ev_join_ ordering launched it late).
                 __stcg(cseen_site2 + 28, (uint32_t) plan->counts[3] | 0x01C00000u);
@@ -269,7 +269,7 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
         // dm_ld_acquire primitive mode 2's spin trusts every layer). Word 36 = its value.
         const unsigned lnd_acq = landed ? ld_acquire_gpu((const unsigned int*) (landed + ring)) : 0xFFFFFFFFu;
         if (cseen_site2 && blockIdx.x == 0 && blockIdx.y == 0 && threadIdx.x == 0 &&
-            __ldcv((const unsigned int*) (cseen_site2 + 36)) == 0u) {
+            ld_acquire_gpu((const unsigned int*) (cseen_site2 + 36)) == 0u) {
             __stcg(cseen_site2 + 36, lnd_acq | 0x02400000u);   // the step-9: STICKY + __stcg
             __stcg(cseen_site2 + 37, lnd_early | 0x02500000u);   // the before-mark snapshot
         }
@@ -292,7 +292,7 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
         v_pm = v_pm || (hdr && ring_hdr->ring_counts[2] > 0);
         pmark = !cpu && v_pm;
         if (cseen_site2 && blockIdx.x == 0 && blockIdx.y == 0 && threadIdx.x == 0 &&
-            __ldcv((const unsigned int*) (cseen_site2 + 38)) == 0u) {
+            ld_acquire_gpu((const unsigned int*) (cseen_site2 + 38)) == 0u   // the step-9 9470523d: the :359 acquire class on the guard's own read (counts[3] = 1 at word 40 with cpu = false at word 38 -- the guard read itself is the suspect)) {
             __stcg(cseen_site2 + 38, (cpu ? 1u : 0u) | 0x02600000u);   // the step-9: the volatile-evaluated bool
             __stcg(cseen_site2 + 39, ring | 0x02700000u);              // the gate's OWN ring value
             __stcg(cseen_site2 + 40, (uint32_t) plan->counts[3] | 0x02800000u);   // the gate's counts[3] re-read
@@ -301,7 +301,7 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
         // as the gate and lands 32 -- yet strip[2] = 32|site4 says cpu = false. Witness the
         // booleans themselves (words 33/34).
         if (cseen_site2 && blockIdx.x == 0 && blockIdx.y == 0 && threadIdx.x == 0 &&
-            __ldcv((const unsigned int*) (cseen_site2 + 34)) == 0u) {   // the step-9: STICKY
+            ld_acquire_gpu((const unsigned int*) (cseen_site2 + 34)) == 0u) {   // the step-9: STICKY
             // the step-9 b1598911 proof: words 36/37 = 32/32 (both landed reads) with word 33 =
             // 0 (cpu false) is logically impossible -- witness the RAW OPERANDS, not the bool.
             __stcg(cseen_site2 + 33, lnd_early | 0x02100000u);
