@@ -429,11 +429,12 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
             // the step-9 E7 leg 3: stop = cseen is a MAPPED HOST word since 6.4 -- __ldcg on
             // sysmem is the untested combination the rest of the engine avoids; plain volatile
             // matches every other host-word poll (dm_wait_kernel, serve_poll).
-            const bool more = c < must || (stop != nullptr && __ldcg(stop) != stop_value);   // the step-9
-            // E7 2x2 completion: d7c2c183 shipped st.release.sys + volatile-read, a37375b6 shipped
-            // st.release.gpu + __ldcg-read -- the untested pair is st.release.sys (native_moe.cu:131,
-            // the strip[8] word proves the store EXECUTES) + __ldcg here (the combine's own strip[9]
-            // poll proves __ldcg lands on this mapped page within seconds).
+            // the step-9 9aa6c11f proof: __ldcg (.cg = L1-only, NON-coherent) let the compiler
+            // CSE the claim-loop read into the tier_wait loop's (the strip[8] = 33 mark vs
+            // strip[2] = 32|pmark split cannot otherwise coexist) -- ld.acquire.gpu is the
+            // engine's own cross-block arrival primitive (pk_moe.cuh:33, :359's "arrival can
+            // be lost to the reset race" comment says the same about .cg-class loads).
+            const bool more = c < must || (stop != nullptr && ld_acquire_gpu(stop) != stop_value);
             s_i = c < total && more ? (int) atomicAdd(claim, 1u) : total;
         }
         __syncthreads();
@@ -485,7 +486,7 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
     asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(tn));
     const unsigned long long tb = tn;
     uint32_t v;
-    while (!tier_wait(v = __ldcg(stop)) && v != stop_value) {   // the step-9 E7 2x2: sys-release + ldcg-read
+    while (!tier_wait(v = ld_acquire_gpu(stop)) && v != stop_value) {   // the step-9: acquire pairs the combine's st.release.sys
         asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(tn));
         if (tn - tb > 60000000000ull) {   // 60 s (the step-9 probe): outlasts a cold first CPU-tier pool dispatch
             if (aw != nullptr && atomicCAS((unsigned long long*) aw, 0ull,
@@ -503,7 +504,7 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
     if (!tier_wait(v)) {
         for (unsigned i = 0; i < 4096u; ++i) {   // ~1 s extra grace, bounded, no new channel
             __nanosleep(256);
-            if (tier_wait(v = __ldcg(stop))) break;
+            if (tier_wait(v = ld_acquire_gpu(stop))) break;
             asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(tn));
             if (tn - tb > 61000000000ull) break;
         }
