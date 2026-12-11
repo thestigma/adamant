@@ -1,5 +1,6 @@
 #include "common.hpp"
 #include "record.hpp"
+#include "basalt/kernels/wait_abort.hpp"   // the step-9 v120: ev_record registry
 #include "expert_plan.hpp"
 #include "basalt/models/qwen4exp/decode/verify.hpp"
 #include "basalt/models/qwen4exp/decode/native_head.hpp"
