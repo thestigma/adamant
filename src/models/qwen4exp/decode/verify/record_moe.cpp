@@ -255,7 +255,15 @@ bool Verifier::WindowRecorder::post(int64_t l) {
     // read before the fork, so the chain's own ordering stays intact).
     if (!lz_forked && !v_.prof_on_ && (v_.sh_hi_ != nullptr || v_.sh_cs_ != nullptr) && v_.ev_fork_ != nullptr &&
         l - v_.lb_ >= 0 && (size_t) (l - v_.lb_) < v_.ev_join_.size() && v_.ev_join_[(size_t) (l - v_.lb_)] != nullptr) {
-        cudaStreamWaitEvent(cs, v_.ev_join_[(size_t) (l - v_.lb_)], 0);
+        // the step-9 v115: the v2 differential on the v110/v111 base -- v2 (436cf075)
+        // was the ONLY mtp-CLEAN :104-fork shape, and its unique trait is skipping
+        // THIS wait (the :250 !lz_forked guard excludes forking layers; v110/v111 run
+        // it). v115 skips :252 while KEEPING v111's :266 ring-join: if mtp goes clean,
+        // the ev_join_ cs_ edge (the shared-chain completion joining the combine's
+        // stream) is the crash correlate -- if it still crashes, the correlate is the
+        // :266 join or the must-only shape, and v116 runs the :266-off cross.
+        // (The guard is redundant with :250's !lz_forked -- kept for explicitness.)
+        if (!lz_forked) cudaStreamWaitEvent(cs, v_.ev_join_[(size_t) (l - v_.lb_)], 0);
         // the step-9 v81: the ring-launch back-edge skipped on the forked shape -- the
         // :232-236 comment ALREADY names THIS wait as 'the back-edge' of the
         // combine -> ev_join_[l] -> sh_cs_ -> commit(l+1) -> cseen(l+1) -> combine(l+1)
