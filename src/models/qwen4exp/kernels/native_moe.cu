@@ -246,7 +246,11 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
         // only the FIRST ring's kernel writes (5536b98c: strip[2] = 32|site4 vs strip[33] =
         // cpu TRUE cannot coexist -- the next ring's combine clobbered the witnesses).
             if (*(const volatile uint32_t*) (cseen_site2 + 31) == 0u) {
-                *(volatile uint32_t*) (cseen_site2 + 28) = (uint32_t) plan->counts[3] | 0x01C00000u;
+                // the step-9 5ca45a6d round: word 29 (counts[2], :100) lands = 1 while word 28
+            // (counts[3], :101) reads 0 -- witness counts[0] (:98, the FIRST store of the same
+            // tid==0 block) to prove the :95-101 block EXECUTED for this ring at all.
+            *(volatile uint32_t*) (cseen_site2 + 28) = (uint32_t) plan->counts[3] | 0x01C00000u;
+            *(volatile uint32_t*) (cseen_site2 + 35) = (uint32_t) plan->counts[0] | 0x02300000u;
                 *(volatile uint32_t*) (cseen_site2 + 29) = (uint32_t) plan->counts[2] | 0x01D00000u;
                 *(volatile uint32_t*) (cseen_site2 + 30) = (landed ? __ldcv((const unsigned int*) (landed + ring)) : 0xFFFFFFFFu) | 0x01E00000u;
                 *(volatile uint32_t*) (cseen_site2 + 31) = ring | 0x01F00000u;
