@@ -223,6 +223,12 @@ std::string Verifier::dm_note() const {
                      " cseen " + std::to_string(slot[4]) +
                      " pin " + std::to_string(d->landed_pin != nullptr ? rd((const uint32_t*) d->landed_pin) : 0u) +   // the step-9 v98: the Portable page
                      " vram " + std::to_string(d->vram);
+            // the step-9 v110b (GLM E5c / Qwen4Max §2): the LAST PUBLISHED ring header's
+            // n_tok -- the mapping-free discriminator for the T=1-vs-T=8 dispute
+            // (verify_window_rows(0, spec=8) = 8 algebra says 8; the strip's CPU 80 says
+            // 8; this names the window's own published n_tok at abort)
+            if (d->h_ring != nullptr && d->rings > 0)
+                s += " nt " + std::to_string(rd((const uint32_t*) &d->h_ring[d->rings - 1].n_tok));
             else
                 s += ", plan-dump-failed";
         }
