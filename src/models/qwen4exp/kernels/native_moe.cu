@@ -199,6 +199,7 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
         // lnd_acq read (:264) -- landed[32] turns 32 between them. Snapshot the gate input
         // FIRST (word 37 = the before-mark value) and lead the cpu gate with that.
         const unsigned lnd_early = landed ? __ldcv((const unsigned int*) (landed + ring)) : 0u;
+        const unsigned lnd_acq = landed ? ld_acquire_gpu((const unsigned int*) (landed + ring)) : 0xFFFFFFFFu;   // the step-9 05c610c0: hoisted above the word-33/34 block
         if (blockIdx.x == 0 && blockIdx.y == 0 && threadIdx.x == 0 && cseen_site2 &&
             __ldcv((const unsigned int*) (cseen_site2 + 2)) == 0u) {   // the step-9 strip site 2
             // STICKY: the FIRST ring's entry marks it (later rings clobbered the 32|site4 word)
@@ -267,7 +268,6 @@ __global__ void dm_combine4_kernel(uint32_t* cseen_site2, const float* __restric
         // the step-9 22e27350 round: the word-30/31 __ldcv witnesses land 32 while cpu stays
         // false -- the last untested read class on this word: ld.acquire.gpu (the :359
         // dm_ld_acquire primitive mode 2's spin trusts every layer). Word 36 = its value.
-        const unsigned lnd_acq = landed ? ld_acquire_gpu((const unsigned int*) (landed + ring)) : 0xFFFFFFFFu;
         if (cseen_site2 && blockIdx.x == 0 && blockIdx.y == 0 && threadIdx.x == 0 &&
             ld_acquire_gpu((const unsigned int*) (cseen_site2 + 36)) == 0u) {
             __stcg(cseen_site2 + 36, lnd_acq | 0x02400000u);   // the step-9: STICKY + __stcg
