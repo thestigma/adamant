@@ -503,7 +503,7 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
             // returning the stale word (the GPU caches mapped-host lines in L1 and the
             // host's PCIe write never invalidates them on this WDDM driver -- the same
             // L1-stale mapped-memory class native_moe's :335 comment names)
-            const bool more = c < must || (stop != nullptr && v104_ld_nc(stop) != stop_value);   // the step-9 v104: the .nc read-only path
+            const bool more = c < must || (stop != nullptr && v101_ld_acquire_sys(stop) != stop_value);   // the step-9 v101: the .sys acquire class
             s_i = c < total && more ? (int) atomicAdd(claim, 1u) : total;
         }
         __syncthreads();
