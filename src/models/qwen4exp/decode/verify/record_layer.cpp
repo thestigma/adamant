@@ -226,7 +226,10 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
                      // and the run()-tail join (record.cpp -- guarding THAT produced the
                      // 10:13/10:18 v22/v24 'unjoined work' 503s when the flag write sat
                      // after the wait it was supposed to skip)
-        lz_open = false;   // v38: the :104 hoisted store is the single flag writer (v34)
+        lz_open = false;   // v40: the :104 store is removed (v39), so this site's guard
+                           // reads the never-stored member -- inert; the closing brace was
+                           // lost in the v38 edit (the 11:07 C1075)
+    }
     float* xm = v_.mixed_;
     try {
         if (!is_qsa_layer(g, l)) {
