@@ -467,9 +467,25 @@ void dec_moe_combine(const float* parts, const float* peer_rows_m, const float* 
         const int ki = int(k);
         const volatile uint32_t* none = nullptr;
         unsigned* nseen = nullptr;
-        if (cpu_done != nullptr)
-            (void) cudaLaunchKernelEx(&cfg, dm_combine4_kernel<10, false, true, true>, strip, parts, peer_rows_m, cpu_rows_m, plan,
+        if (cpu_done != nullptr) {
+            // the step-9 v59: the CPU-tier Ex-path's return + tail-arg witnesses captured --
+            // the 69d8c441 proof already showed cudaLaunchKernelEx dropping the const
+            // unsigned* tail on OTHER instantiations (strip[14/15] non-null vs strip[12]=-1);
+            // a silent launch failure here (invalid arg list from the 21-arg tail) would
+            // leave the combine NEVER RUNNING (word 41 = 32: ring 32's combine entered,
+            // ring 33's never did) while the lazy commit times out on kind 32 and the
+            // parent check() blames gdn_commit_lazy at capture time (the 503 shape) or at
+            // replay (the 500 shape)
+            const cudaError_t le = cudaLaunchKernelEx(&cfg, dm_combine4_kernel<10, false, true, true>, strip, parts, peer_rows_m, cpu_rows_m, plan,
                                       weights, shared, output, n_embd, ki, tag_done, ring, cpu_done, cpu_seen, shared_gate, ring_hdr, landed);
+            if (strip) {
+                *(volatile uint32_t*) (strip + 46) = (uint32_t) le;
+                *(volatile uint32_t*) (strip + 47) = (uint32_t) (uintptr_t) landed;
+                *(volatile uint32_t*) (strip + 48) = (uint32_t) ((uintptr_t) landed >> 32);
+                *(volatile uint32_t*) (strip + 49) = (uint32_t) (uintptr_t) ring_hdr;
+                *(volatile uint32_t*) (strip + 50) = (uint32_t) ((uintptr_t) ring_hdr >> 32);
+            }
+        }
         else if (dep && tag_done != nullptr)
             (void) cudaLaunchKernelEx(&cfg, dm_combine4_kernel<10, true, true>, strip, parts, peer_rows_m, cpu_rows_m, plan, weights,
                                       shared, output, n_embd, ki, tag_done, ring, none, nseen, shared_gate, ring_hdr, landed);
