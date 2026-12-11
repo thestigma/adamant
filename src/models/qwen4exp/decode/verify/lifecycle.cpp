@@ -79,26 +79,25 @@ Verifier::~Verifier() {
     if (h_qseg_) cudaFreeHost(h_qseg_);
     if (cs_) cudaStreamDestroy(cs_);
     if (cm_) cudaStreamDestroy(cm_);
-    if (ev_commit_go_) cudaEventDestroy(ev_commit_go_);
+    if (ev_commit_go_) { cudaEventDestroy(ev_commit_go_); ev_commit_go_ = nullptr; }
     if (commit_ctl_) cudaFree(commit_ctl_);
     if (lz_s_) cudaStreamDestroy(lz_s_);
-    if (lz_fork_) cudaEventDestroy(lz_fork_);
-    if (lz_join_) cudaEventDestroy(lz_join_);
-    if (df_taps_ev_) cudaEventDestroy(df_taps_ev_);
+    if (lz_fork_) { cudaEventDestroy(lz_fork_); lz_fork_ = nullptr; }
+    if (lz_join_) { cudaEventDestroy(lz_join_); lz_join_ = nullptr; }
+    if (df_taps_ev_) { cudaEventDestroy(df_taps_ev_); df_taps_ev_ = nullptr; }
     if (sh_cs_) cudaStreamDestroy(sh_cs_);
     if (sh_hi_) cudaStreamDestroy(sh_hi_);
     if (sh_hi2_) cudaStreamDestroy(sh_hi2_);
-    if (ev_sh2_) cudaEventDestroy(ev_sh2_);
+    if (ev_sh2_) { cudaEventDestroy(ev_sh2_); ev_sh2_ = nullptr; }
     if (ring_hi_) cudaStreamDestroy(ring_hi_);
     if (ple_s_) cudaStreamDestroy(ple_s_);
-    if (ev_ple_fork_) cudaEventDestroy(ev_ple_fork_);
-    if (ev_ple_join_) cudaEventDestroy(ev_ple_join_);
+    if (ev_ple_fork_) { cudaEventDestroy(ev_ple_fork_); ev_ple_fork_ = nullptr; }
+    if (ev_ple_join_) { cudaEventDestroy(ev_ple_join_); ev_ple_join_ = nullptr; }
     for (cudaStream_t q : qs_)
         if (q) cudaStreamDestroy(q);
-    for (cudaEvent_t e : qev_)
-        if (e) cudaEventDestroy(e);
-    if (ev_ring_) cudaEventDestroy(ev_ring_);
-    if (ev_ring_join_) cudaEventDestroy(ev_ring_join_);
+    for (cudaEvent_t& e : qev_) { if (e) cudaEventDestroy(e); e = nullptr; }
+    if (ev_ring_) { cudaEventDestroy(ev_ring_); ev_ring_ = nullptr; }
+    if (ev_ring_join_) { cudaEventDestroy(ev_ring_join_); ev_ring_join_ = nullptr; }
     if (commit_done_) { cudaEventDestroy(commit_done_); commit_done_ = nullptr; }
     // the step-9 v112: the dangling-handle reset -- the ONLY cudaEventQuery site without a
     // same-call null guard is execution.cpp:481 ('commit_pending_ && cudaEventQuery(
@@ -112,13 +111,13 @@ Verifier::~Verifier() {
     // suspect for the mtp-prefill tail (class 3, GLM round-6 §4 link).
     commit_pending_ = false;   // the pending flag must die with the handle (wait_commit
                                // :330 already clears before sync; the dtor path did not)
-    if (ev_fork_) cudaEventDestroy(ev_fork_);
-    if (ev_rg_) cudaEventDestroy(ev_rg_);
-    for (cudaEvent_t e : ev_join_) if (e) cudaEventDestroy(e);   // the step-9 4-hardening
-    for (cudaEvent_t e : ev_pre_) if (e) cudaEventDestroy(e);    // the step-9 v113
-    for (cudaEvent_t e : ev_post_) if (e) cudaEventDestroy(e);
-    if (ev_opt_) cudaEventDestroy(ev_opt_);
-    if (fence_ev_) cudaEventDestroy(fence_ev_);
+    if (ev_fork_) { cudaEventDestroy(ev_fork_); ev_fork_ = nullptr; }
+    if (ev_rg_) { cudaEventDestroy(ev_rg_); ev_rg_ = nullptr; }
+    for (cudaEvent_t& e : ev_join_) { if (e) cudaEventDestroy(e); e = nullptr; }   // the step-9 4-hardening + v124 null
+    for (cudaEvent_t& e : ev_pre_) { if (e) cudaEventDestroy(e); e = nullptr; }    // the step-9 v113 + v124 null
+    for (cudaEvent_t& e : ev_post_) { if (e) cudaEventDestroy(e); e = nullptr; }   // the step-9 v113 + v124 null
+    if (ev_opt_) { cudaEventDestroy(ev_opt_); ev_opt_ = nullptr; }
+    if (fence_ev_) { cudaEventDestroy(fence_ev_); fence_ev_ = nullptr; }
     if (prof_) cudaFree(prof_);
     if (link_st_) cudaFree(link_st_);
     if (skip_) cudaFree(skip_);
