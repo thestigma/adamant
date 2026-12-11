@@ -43,7 +43,7 @@ bool Verifier::dm_begin(std::string& err, DecodeGaps* gm) {
     for (int i = 0; i < 10; ++i)   // the step-9 progress strip: unambiguous per-window words (Qwen4Max 6.6)
         *(volatile uint32_t*) (dm_->h_strip + i) = 0;
     if (dm_->h_strip != nullptr)
-        for (int i = 41; i <= 45; ++i)   // the step-9 GLM §3 + L2: entry (41), [B]/[D]/[D'] (42-44), record-site edge state (45)
+        for (int i = 41; i <= 44; ++i)   // the step-9 GLM §3: the entry (41) + [B]/[D]/[D'] (42-44) stamps reset per window
             *(volatile uint32_t*) (dm_->h_strip + i) = 0;
     if (dm_->tag && dm_->tag_dirty) {   // a released window left rows written: back to unwritten
         for (size_t i = 0; i < dm_->rows_words; ++i)

@@ -462,27 +462,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
             err = std::string("verify shared expert: ") + e.what();
             return false;
         }
-        if (sh_fork) {
-            cudaEventRecord(v_.ev_join_[(size_t) (l - v_.lb_)], sh_stream);
-            // the step-9 GLM L2-corrected: word 45 = l+1 (+0x80000000 if ev_rg_ pending,
-            // +0x40000000 if ev_sh2_ pending) at the ev_join_[l] record site. These two events
-            // are queried OUTSIDE the just-captured edge, so their state is replay-true --
-            // naming whether the shared chain's upstream fork edges were live when the
-            // never-completing ev_join_[32] was recorded.
-            if (v_.dm_ != nullptr && v_.dm_->h_strip != nullptr && l - v_.lb_ >= 0 &&
-                (size_t) (l - v_.lb_) < v_.ev_join_.size()) {
-                // the step-9 065df255 lesson: querying an event never recorded THIS pass
-                // (ev_rg_'s nested guard may not have fired) poisons the capture -- sticky,
-                // surfacing at the next launch check. ev_fork_ is always recorded at :308
-                // under this same sh_fork; ev_rg_/ev_sh2_ only when their record sites ran
-                // (tracked by the pk_z/gate-row branches above -- we cannot know here, so we
-                // query only ev_fork_: its replay state at the ev_join_ record site names
-                // whether the cs_ fork point itself was live when the chain was launched).
-                uint32_t w45 = (uint32_t) (l + 1);
-                if (cudaEventQuery(v_.ev_fork_) == cudaErrorNotReady) { cudaGetLastError(); w45 |= 0x80000000u; }
-                *(volatile uint32_t*) (v_.dm_->h_strip + 45) = w45;
-            }
-        }
+        if (sh_fork) cudaEventRecord(v_.ev_join_[(size_t) (l - v_.lb_)], sh_stream);
         }
     }
     // dm: the route kernel wrote nat_xq_ (q8_1 rows); a float-row layer's grouped call and a tile layer's gate/up read
