@@ -117,7 +117,7 @@ bool KvArena::map(int64_t cells, std::string& err) {
             // [base+off, base+off+bytes) = mapped (extent/index bug); inside a gap
             // between extents = decommitted/not-yet-mapped (the elastic-unbacked class);
             // outside every base..reserved range = baked garbage.
-            basalt::log::raw("KV-MAP array=%zu base=%p off=%llu bytes=%llu handle=%llu mapped_to=%llu",
+            ::basalt::log::raw("KV-MAP array=%zu base=%p off=%llu bytes=%llu handle=%llu mapped_to=%llu",
                              (size_t) (&a - arrays_.data()), (void*) a.base,
                              (unsigned long long) at, (unsigned long long) (end - at),
                              (unsigned long long) h, (unsigned long long) a.mapped());
@@ -154,7 +154,7 @@ bool KvArena::unmap(int64_t cells, std::string& err) {
                 synced = true;
             }
             const Extent x = a.extents.back();
-            basalt::log::raw("KV-UNMAP array=%zu base=%p off=%llu bytes=%llu handle=%llu",
+            ::basalt::log::raw("KV-UNMAP array=%zu base=%p off=%llu bytes=%llu handle=%llu",
                              (size_t) (&a - arrays_.data()), (void*) a.base,
                              (unsigned long long) x.off, (unsigned long long) x.bytes,
                              (unsigned long long) x.handle);   // the step-9 v125 journal
