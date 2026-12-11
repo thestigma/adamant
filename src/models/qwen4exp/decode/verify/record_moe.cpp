@@ -65,8 +65,9 @@ bool Verifier::WindowRecorder::post(int64_t l) {
         // the next GDN layer's commit (and later ones while this layer waits for the CPU), and the next layer's
         // projection weights into L2 while this layer's combine waits
         const bool lz_next = lazy && l + 1 < v_.le_ && (lazy_layer(l + 1) || is_qsa_layer(g, l + 1));
+        GdnLazyPf pf;   // the step-9 cycle cut: hoisted out of the if (lz_next) block -- the
+                        // relocated lazy-commit branch (below the ev_join_ wait) passes &pf
         if (lz_next) {
-            GdnLazyPf pf;
             {
                 const LayerView nv(wt, l + 1);
                 const char* names_gdn[] = {"attn_qkv.weight", "attn_gate.weight", "ssm_out.weight"};
@@ -101,14 +102,6 @@ bool Verifier::WindowRecorder::post(int64_t l) {
                 }
                 pf.ids = v_.ids_; pf.n_ids = n * (int) K; pf.n_expert = (int) g.n_expert; pf.ptab = v_.dm_->ptab0 + l * g.n_expert;
             }
-            cudaEventRecord(v_.lz_fork_, cs);
-            cudaStreamWaitEvent(v_.lz_s_, v_.lz_fork_, 0);
-            gdn_commit_lazy(lazy_args, v_.commit_ctl_,
-                            lazy_layer(l + 1) ? (int) (gdn_idx[(size_t) (l + 1)] - gdn_first) : 0,
-                            v_.dm_->tags ? v_.dm_->cseen : nullptr, ring, v_.lz_s_, v_.fin_blocks_, &pf,
-                            (uint32_t*) v_.dm_->m_strip);
-            cudaEventRecord(v_.lz_join_, v_.lz_s_);
-            lz_open = true;
         }
         if (glue_on) {
             DmGlueArgs ga;
@@ -201,6 +194,22 @@ bool Verifier::WindowRecorder::post(int64_t l) {
         l - v_.lb_ >= 0 && (size_t) (l - v_.lb_) < v_.ev_join_.size() && v_.ev_join_[(size_t) (l - v_.lb_)] != nullptr) {
         cudaStreamWaitEvent(cs, v_.ev_join_[(size_t) (l - v_.lb_)], 0);
         if (ring_fork) cudaStreamWaitEvent(cs, v_.ev_ring_join_, 0);   // the ring's launch
+    }
+    // the step-9 cycle cut (Qwen4Max round-5 §6 / Q-new-3): the lazy-commit branch used to fork
+    // at :104 -- ABOVE the ev_join_[l] wait -- so the side-stream commit(l+1) spun for a cseen
+    // that only this layer's combine (behind ev_join_[l], recorded on cs_ downstream of :104)
+    // can raise: combine -> ev_join_ -> lz_fork point -> commit -> cseen -> combine. The fork
+    // now happens AFTER the shared-chain waits; ids_/ptab0/cseen/commit_ctl_ are all produced
+    // earlier in the window, so the branch inputs stay valid and the back-edge is gone.
+    if (lz_next) {   // the step-9 cycle cut: the local lazy flag (v_.lazy_on() && !batch_rec_ && cs == v_.cs_ && dm)
+        cudaEventRecord(v_.lz_fork_, cs);
+        cudaStreamWaitEvent(v_.lz_s_, v_.lz_fork_, 0);
+        gdn_commit_lazy(lazy_args, v_.commit_ctl_,
+                        lazy_layer(l + 1) ? (int) (gdn_idx[(size_t) (l + 1)] - gdn_first) : 0,
+                        v_.dm_->tags ? v_.dm_->cseen : nullptr, ring, v_.lz_s_, v_.fin_blocks_, &pf,
+                        (uint32_t*) v_.dm_->m_strip);
+        cudaEventRecord(v_.lz_join_, v_.lz_s_);
+        lz_open = true;
     }
     if (dm) {
         // the combine polls the peers' rows themselves (with further peers always: the wait counts one done word);
