@@ -447,7 +447,12 @@ public:
 
 private:
     struct WindowRecorder;
-    bool main_high_ = false;
+    // the step-9 v61: the raw graph-dump node record shows the ring-33 combine4 at
+    // priority -5 (the side-branch class the default cs_ inherits) -- 'launched (v59
+    // le=0) yet never entered (word 41=32)' names WDDM preemption-starvation of a -5
+    // node submitted mid-window; the main lane at GREATEST priority removes the
+    // starvation edge for the combine (and everything above the lazy commit)
+    bool main_high_ = true;
     PeerExperts* peer_ = nullptr;
     std::vector<PeerExperts*> xpeers_;
     basalt::kernels::cpu::ExpertPool* warm_pool_ = nullptr;
