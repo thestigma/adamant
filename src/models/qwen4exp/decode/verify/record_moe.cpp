@@ -54,6 +54,10 @@ bool Verifier::WindowRecorder::post(int64_t l) {
         native_expert_grouped(L, gp, gs, gn, p_dst, p_tok, cap, cap,
                               v_.nat_xq_, v_.hit_scratch_, dst_buf, cs, gy, (uint32_t*) v_.dm_->m_strip);
     };
+    // the step-9 cycle cut: lz_next/pf hoisted to function scope so the relocated lazy-commit
+    // branch (below the ev_join_[l] wait) sees them; the dm block still fills pf.
+    const bool lz_next = lazy && l + 1 < v_.le_ && (lazy_layer(l + 1) || is_qsa_layer(g, l + 1));
+    GdnLazyPf pf;
     if (dm) {   // CUDA0's entries straight into their parts rows; the other tiers are read by the combine
         stamp(l, 19);
         const auto& f = lay.fmt[(size_t) l];
@@ -64,9 +68,6 @@ bool Verifier::WindowRecorder::post(int64_t l) {
         DmPlan* P = v_.dm_->plan;
         // the next GDN layer's commit (and later ones while this layer waits for the CPU), and the next layer's
         // projection weights into L2 while this layer's combine waits
-        const bool lz_next = lazy && l + 1 < v_.le_ && (lazy_layer(l + 1) || is_qsa_layer(g, l + 1));
-        GdnLazyPf pf;   // the step-9 cycle cut: hoisted out of the if (lz_next) block -- the
-                        // relocated lazy-commit branch (below the ev_join_ wait) passes &pf
         if (lz_next) {
             {
                 const LayerView nv(wt, l + 1);
@@ -201,7 +202,7 @@ bool Verifier::WindowRecorder::post(int64_t l) {
     // can raise: combine -> ev_join_ -> lz_fork point -> commit -> cseen -> combine. The fork
     // now happens AFTER the shared-chain waits; ids_/ptab0/cseen/commit_ctl_ are all produced
     // earlier in the window, so the branch inputs stay valid and the back-edge is gone.
-    if (lz_next) {   // the step-9 cycle cut: the local lazy flag (v_.lazy_on() && !batch_rec_ && cs == v_.cs_ && dm)
+    if (lz_next) {
         cudaEventRecord(v_.lz_fork_, cs);
         cudaStreamWaitEvent(v_.lz_s_, v_.lz_fork_, 0);
         gdn_commit_lazy(lazy_args, v_.commit_ctl_,
