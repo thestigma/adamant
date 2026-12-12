@@ -84,10 +84,7 @@ bool Verifier::release_gpu_waits(int timeout_ms) {
     const Clock::time_point t0 = Clock::now();
     for (cudaStream_t s : {cs_}) {
         if (s == nullptr) continue;
-        if (dm_ != nullptr && dm_->h_strip != nullptr)   // v90: the FIRST query's verdict
-            *(volatile uint32_t*) (dm_->h_strip + 55) =
-                0x03700000u | (cudaStreamQuery(s) == cudaErrorNotReady ? 1u : 0u);
-        if (timeout_ms == 0) return false;   // the step-9 v87: the words-only arm (53/54/55 name the path; the 5 s drain stays the watchdog's job)
+        if (timeout_ms == 0) return false;   // the step-9 v87: the words-only arm (the strip's 53/54/55 path words went with drift-audit #11; the 5 s drain stays the watchdog's job)
         while (cudaStreamQuery(s) == cudaErrorNotReady) {
             if (ms_since(t0) > timeout_ms) {
                 gpu_left_running().store(true);

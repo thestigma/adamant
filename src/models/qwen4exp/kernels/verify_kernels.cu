@@ -449,35 +449,13 @@ __device__ __forceinline__ uint32_t v104_ld_nc(const uint32_t* p) {
 
 __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayers a, int conv_blocks, CommitCtl* ctl,
                                                                   int must_layers, const uint32_t* stop,
-                                                                  uint32_t stop_value, GdnLazyPf pf, uint32_t* strip) {
+                                                                  uint32_t stop_value, GdnLazyPf pf) {
     const int per_state = a.h_v * (S / 32), per_layer = per_state + conv_blocks, total = commit_total(a, conv_blocks);
-    const int must = per_layer * must_layers;
-    // the step-9 v97: the claim loop's must ceiling -- v96 proved every cseen store/read
-    // class, both pages, the release path (v90: 53/54/55) and the graph identity (v95:
-    // 24==52==61) cannot make the mark visible, and v85's strip[57]=1 names the 60 s
-    // timeout; the :467 'more = c < must || stop != stop_value' arm keeps the commit
-    // claiming while the mark stays stale -- strip[62]=must (the item count the loop owes
-    // before the stop poll matters) vs the abort's block 33 names whether the timeout hits
-    // INSIDE the must range (the lazy commit dies on must, not on cseen)
-    if (strip)
-        *(volatile uint32_t*) (strip + 62) = 0x03E00000u | (uint32_t) must;
+    const int must = per_layer * must_layers;   // the claim loop's functional must ceiling (:467's c < must)
     uint32_t* const claim = ctl->w + (size_t) kCtlWords * 10;
     __shared__ int s_i;
     const bool lead = threadIdx.x == 0 && threadIdx.y == 0;
     const int n = min(__ldcg(a.n_keep), kVerifySegMaxT);
-    // the step-9 ca099138 round: strip[7] = 33|site7 lands (the exit-path witness) yet the
-    // claim-loop's words 11-13 never do -- witness the stop POINTER itself (words 16/17):
-    // nullptr means the stop guard skipped every write; non-null means the writes land on
-    // the page the dump reads.
-    if (strip) {
-        *(volatile uint32_t*) (strip + 24) = (uint32_t) (uintptr_t) stop;   // words 16-23 = the :148 E4 scratch slot!
-        *(volatile uint32_t*) (strip + 25) = (uint32_t) ((uintptr_t) stop >> 32);
-        // the step-9 v70: the COMBINE's own view of the same pointer (words 52/53 vs the
-        // launcher's strip[24/25]) -- if the two witnesses differ, the recorder and the
-        // kernel see different addresses for one expression (the 69d8c441 tail-arg class)
-        if (strip)
-            *(volatile uint32_t*) (strip + 52) = (uint32_t) (uintptr_t) stop;
-    }
     for (;;) {
         if (lead) {
             const int c = (int) min(__ldcg(claim), (uint32_t) total);
@@ -522,13 +500,7 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
                               (j - per_state) * 32 * RG + threadIdx.y * 32 + threadIdx.x);
         }
     }
-    if (lead && blockIdx.x == 0 && strip) {   // the step-9 strip site 3 (E2): the claim loop ran to `total`;
-        // the word carries the RING (stop_value), word 7 the count (Qwen4Max §2/§7: the old word was
-        // ring-blind and shared site 4's tag).
-        *(volatile uint32_t*) (strip + 3) = stop_value | 0x00080000u;
-        *(volatile uint32_t*) (strip + 7) = (uint32_t) total | 0x00080000u;
-        __threadfence_system();
-    }
+    // the step-9 strip sites 3/7 (the claim loop's exit witnesses) went with the drift-audit #11 pass.
     // the next layer's weights into L2 while the combine waits for the pool (only when the layer has entries off CUDA0)
     if (stop == nullptr || pf.n[0] == 0 || (int) blockIdx.x >= kLazyPfBlocks) return;
     if (threadIdx.y == 0) {
@@ -583,12 +555,6 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
     while (!tier_wait(v = v101_ld_acquire_sys(stop)) && v != stop_value) {   // the step-9 v109b: both stop polls on ld.acquire.sys
         asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(tn));
         if (tn - tb > 60000000000ull) {   // 60 s (the step-9 probe): outlasts a cold first CPU-tier pool dispatch
-            // the step-9 v85: the strip[57] witness MOVED before the aw-null branch --
-            // v78's store sat INSIDE 'if (aw != nullptr && atomicCAS...)', so a null
-            // pf.abort (the host-resolved pointer) hid the break; this names the 60 s
-            // timeout arm unconditionally on the proven m_strip page
-            if (strip)
-                *(volatile uint32_t*) (strip + 57) = 0x03900000u | 1u;
             if (aw != nullptr && atomicCAS((unsigned long long*) aw, 0ull,
                     wait_abort_code_of(kWaitLazyTier, (unsigned) v, 0u, (unsigned) stop_value)) == 0ull) {
                 // the step-9 v77: the v66 dual-writer idiom on the abort word -- v76 proved
@@ -1202,13 +1168,13 @@ void gdn_commit_finish(const GdnCommitLayers& a, CommitCtl* ctl, void* stream, i
 
 
 void gdn_commit_lazy(const GdnCommitLayers& a, CommitCtl* ctl, int must_layers, const uint32_t* stop,
-                     uint32_t stop_value, void* stream, int blocks, const GdnLazyPf* pf, uint32_t* strip) {
+                     uint32_t stop_value, void* stream, int blocks, const GdnLazyPf* pf) {
     if (a.n_layers <= 0) return;
     const int conv_blocks = (a.C + 32 * RG - 1) / (32 * RG);
     GdnLazyPf pf_copy = pf != nullptr ? *pf : GdnLazyPf{};
     if (pf_copy.abort == nullptr) pf_copy.abort = basalt::kernels::wait_abort_device_word();   // __host__ resolve
     gdn_commit_lazy_kernel<<<(unsigned) (blocks > 0 ? blocks : 1), dim3(32, RG), 0, (cudaStream_t) stream>>>(
-        a, conv_blocks, ctl, must_layers, stop, stop_value, pf_copy, strip);
+        a, conv_blocks, ctl, must_layers, stop, stop_value, pf_copy);
     check("gdn_commit_lazy");
 }
 
@@ -1381,18 +1347,6 @@ namespace { __global__ void gpu_stamp_kernel(unsigned long long* buf, int i) {
     asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
     buf[i] = t;
 } }
-// the step-9 GLM round-5 §3: a capture-safe device stamp of ONE mapped word (a host stamp()
-// executes at capture time and is useless inside the graph; gpu_stamp's u64 prof buffer is not
-// the dump's strip page). block 0 thread 0 writes `value` -- post(32)'s cs_ segment nodes [B]/
-// [D]/[D'] each get a word (42/43/44), one run convicts the hanging node.
-namespace { __global__ void strip_stamp_kernel(volatile uint32_t* w, uint32_t value) {
-    if (blockIdx.x == 0 && threadIdx.x == 0) *w = value;
-}
-}  // namespace
-void strip_stamp(volatile uint32_t* w, uint32_t value, void* stream) {
-    strip_stamp_kernel<<<1, 1, 0, (cudaStream_t) stream>>>(w, value);
-}
-
 void gpu_stamp(unsigned long long* buf, int i, void* stream) {
     gpu_stamp_kernel<<<1, 1, 0, (cudaStream_t) stream>>>(buf, i);
 }
