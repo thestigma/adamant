@@ -394,54 +394,44 @@ bool hc8_gr_read_multi(const FusedGrArgs* a, int n_tok, int64_t n_embd, int64_t 
     // s_rows starts at the smallest legal `rows` ((MAX_HC+MAX_HC+DOWN_ROWS-1)/DOWN_ROWS = 3): the load-time
     // gr_read on the non-capturing default stream then ALWAYS forms the static scratch, so a later
     // capture_prefill_dev's gr_read finds s_part != nullptr and takes the static path too -- the reference's
-    // 'allocated before any capture' contract. (The capture-time cudaMallocAsync branch stays as the
-    // last-resort guard; it never fires on the serve path now.)
+    // 'allocated before any capture' contract. (The v135c removed the capture-time cudaMallocAsync branch:
+    // its alloc nodes die with cudaGraphExecDestroy; the static cudaMalloc path is the only contract.)
     static unsigned s_rows = (unsigned) ((MAX_HC + MAX_HC + DOWN_ROWS - 1) / DOWN_ROWS);
     const unsigned zmax = (unsigned) (MT / TILE);
     const unsigned want_rows = (zmax + 1) * rows;
     if (s_part == nullptr || s_rows < want_rows) {
         const size_t bytes = (size_t) (zmax + 1) * rows * (MAX_HC + 1) * TILE * sizeof(float);
         const size_t cbytes = (size_t) (zmax + 1) * rows * sizeof(unsigned int);
-        cudaStreamCaptureStatus cap = cudaStreamCaptureStatusNone;
-        (void) cudaStreamIsCapturing(st, &cap);
-        if (cap != cudaStreamCaptureStatusNone) {
-            // the first gr_read landed inside a window capture (the rebase's graph-capture order): a plain
-            // cudaMalloc/memset is illegal mid-capture (cudaErrorStreamCaptureUnsupported, the exact
-            // 'operation not permitted when stream is capturing' this lane died with). The async pool forms
-            // graph-owned nodes; the counters' zero-init is a capture-legal memsetAsync node in stream order.
-            // The scratch lives for the process (the graph's alloc node has no free node); the static cache
-            // keeps the pre-capture path's single-allocation contract for every later launch.
-            float* np = nullptr; unsigned int* nd = nullptr;
-            const cudaError_t e1 = cudaMallocAsync((void**) &np, bytes, st);
-            const cudaError_t e2 = e1 == cudaSuccess ? cudaMallocAsync((void**) &nd, cbytes, st) : e1;
-            const cudaError_t e3 = e2 == cudaSuccess ? cudaMemsetAsync(nd, 0, cbytes, st) : e2;
-            if (e1 != cudaSuccess || e2 != cudaSuccess || e3 != cudaSuccess) {
-                size_t free_b = 0, total_b = 0;
-                (void) cudaMemGetInfo(&free_b, &total_b);
-                basalt::log::error("basalt", "hc8_gr_read: the partial scratch allocation failed (capture path: part %s, done %s, memset %s; "
-                                             "%zu bytes requested, %zu MiB free of %zu MiB)",
-                             cudaGetErrorString(e1), cudaGetErrorString(e2), cudaGetErrorString(e3),
-                             bytes, free_b >> 20, total_b >> 20);
-                std::exit(1);
-            }
-            p.part = np; p.done = nd;
-        } else {
-            if (s_part) { cudaFree(s_part); cudaFree(s_done); }
-            const cudaError_t e1 = cudaMalloc(&s_part, bytes);
-            const cudaError_t e2 = e1 == cudaSuccess ? cudaMalloc(&s_done, cbytes) : e1;
-            const cudaError_t e3 = e2 == cudaSuccess ? cudaMemset(s_done, 0, cbytes) : e2;
-            if (e1 != cudaSuccess || e2 != cudaSuccess || e3 != cudaSuccess) {
-                size_t free_b = 0, total_b = 0;
-                (void) cudaMemGetInfo(&free_b, &total_b);
-                basalt::log::error("basalt", "hc8_gr_read: the partial scratch allocation failed (part %s, done %s, memset %s; "
-                                             "%zu bytes requested, %zu MiB free of %zu MiB)",
-                             cudaGetErrorString(e1), cudaGetErrorString(e2), cudaGetErrorString(e3),
-                             bytes, free_b >> 20, total_b >> 20);
-                std::exit(1);
-            }
-            s_rows = want_rows;
-            p.part = s_part; p.done = s_done;
+        // the step-9 v135c: the capture branch (cudaMallocAsync) is REMOVED -- an alloc made DURING stream
+        // capture is an OWNED node of the captured graph and dies with cudaGraphExecDestroy. The verify lane
+        // was immune (place_graph re-captures every generation and always holds a live pointer), but mtp's
+        // prefill_dev_exec_[T] is captured ONCE (mtp/graphs.cpp 'if (exec) return true') while the window
+        // graphs are alive: its baked p.part/p.done was freed by the first window-graph exec rebuild -> the
+        // first atomicAdd(&p.done[row]) in hc8_down_kernel faulted: 'mtp prefill: an illegal memory access'
+        // at hc8_gr.cu:188 (inlined from :232) -- the core.15668 cuda-gdb verdict (target cudacore, the
+        // documented loader; 'Device Unknown Exception', block(0,0,0) warp1 lane0, PC +0x450 off the
+        // warp's uniform 0x5700). cudaMallocAsyncRetain is CUDA 13.1+ (absent from the 13.0.2 headers,
+        // verified), so the branch has no capture-legal fix on this toolchain -- and none is needed: the
+        // load-time warm call pre-allocates this static cudaMalloc path before ANY capture (the comment's
+        // own contract: the guard 'never fires on the serve path'), and the pre-capture cudaMalloc is
+        // capture-legal by construction (v110's full-capture runs prove it). If the contract is ever
+        // violated, the error surfaces as the documented StreamCaptureUnsupported at the allocation --
+        // loud at capture time, never as a post-hoc dangling-pointer IMA.
+        if (s_part) { cudaFree(s_part); cudaFree(s_done); }
+        const cudaError_t e1 = cudaMalloc(&s_part, bytes);
+        const cudaError_t e2 = e1 == cudaSuccess ? cudaMalloc(&s_done, cbytes) : e1;
+        const cudaError_t e3 = e2 == cudaSuccess ? cudaMemset(s_done, 0, cbytes) : e2;
+        if (e1 != cudaSuccess || e2 != cudaSuccess || e3 != cudaSuccess) {
+            size_t free_b = 0, total_b = 0;
+            (void) cudaMemGetInfo(&free_b, &total_b);
+            basalt::log::error("basalt", "hc8_gr_read: the partial scratch allocation failed (part %s, done %s, memset %s; "
+                                         "%zu bytes requested, %zu MiB free of %zu MiB)",
+                         cudaGetErrorString(e1), cudaGetErrorString(e2), cudaGetErrorString(e3),
+                         bytes, free_b >> 20, total_b >> 20);
+            std::exit(1);
         }
+        s_rows = want_rows;
+        p.part = s_part; p.done = s_done;
     } else
         p.part = s_part; p.done = s_done;
     const unsigned cols = (unsigned) ((n_embd + UP_THREADS / 32 - 1) / (UP_THREADS / 32));
