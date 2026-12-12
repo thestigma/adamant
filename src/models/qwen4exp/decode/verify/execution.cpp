@@ -288,12 +288,6 @@ int Verifier::serve_poll(PoolMultiFn pool, void* user, std::string& err) {
         }
         if (*seq < want) {
             if ((++fl_.spins & 1023u) != 0) return 0;
-            if (fl_.ring_ms_logged < k) {   // the step-9 E1b: one timestamped line per served ring
-                fl_.ring_ms_logged = (int) k;
-                basalt::log::error("basalt verify", "ring %u observed at %lld ms", want,
-                                   (long long) std::chrono::duration_cast<std::chrono::milliseconds>(
-                                       Clock::now() - fl_.wait_t0).count());
-            }
             if (basalt::kernels::wait_abort_code() != 0) {   // the step-9 E1: a bounded device wait
                 // aborted -- stop serving garbage rings; report the TRUE layer and dump at the wedge.
                 // the step-9 v87: the v76 strip[56] witness RE-ADDED (the v77-v86 churn

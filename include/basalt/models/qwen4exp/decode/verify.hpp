@@ -505,7 +505,6 @@ private:
         int64_t k = 0;                      ///< the next ring to serve
         bool waiting = false;               ///< the wait for ring k has started
         uint32_t spins = 0;
-        int ring_ms_logged = -1;   // the step-9 E1b: one timestamped 'ring N observed' line per ring
         std::chrono::steady_clock::time_point wait_t0, last_flush;
     } fl_;
     // the pair's snapshot and optimistic commit
