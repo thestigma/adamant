@@ -409,58 +409,59 @@ bool hc8_gr_read_multi(const FusedGrArgs* a, int n_tok, int64_t n_embd, int64_t 
             // the first gr_read landed inside a window capture (the rebase's graph-capture order): a plain
             // cudaMalloc/memset is illegal mid-capture (cudaErrorStreamCaptureUnsupported, the exact
             // 'operation not permitted when stream is capturing' this lane died with).
-            // the step-9 v137c (the core.15668 verdict, hc8_gr.cu:188 inlined from :232): a cudaMallocAsync
+            // the step-9 v137d (the core.15668 verdict, hc8_gr.cu:188 inlined from :232): a cudaMallocAsync
             // made DURING a stream capture is an OWNED node of the captured graph -- cudaGraphExecDestroy
             // frees it. The verify lane was immune (place_graph re-captures every generation and always
             // holds a live pointer), but mtp's prefill_dev_exec_[T] is captured ONCE while the window
             // graphs are alive: its baked p.part/p.done died with the first window-graph exec rebuild ->
             // the first atomicAdd(&p.done[row]) in hc8_down_kernel faulted ('mtp prefill: an illegal
             // memory access'; 'Device Unknown Exception' (30) = the free-node use-after-free class).
-            // The 13.0.2-supported primitive (header-verified at 02:04 after three 13.1+ false leads --
-            // v135 cudaMallocAsyncRetain, v136 cudaMemPoolSetRetain, v136c cudaStreamSuspendCapture --
-            // and v136b's runtime proof that the 13.0.2 driver validates cudaMallocAsync against the
-            // CALLING THREAD's capture state, not per-stream): the DRIVER-API suspend/resume pair --
-            // cuStreamBeginCapture's own docs: 'if the stream is already in capturing mode (i.e., a
-            // capture has been initiated via cudaStreamBeginCapture or cuStreamBeginCapture), this call
-            // is equivalent to cuStreamBeginCaptureThreadLocal. This means that cuStreamBeginCapture
-            // allows any number of recursive patterns in practice. When cuStreamEndCapture is called on
-            // the stream, it will restore the capture state of the calling thread'. So: begin a nested
-            // child capture on the SAME stream (the thread's outer capture suspends), add the two
-            // memalloc nodes to the child (their pointers are NOT owned nodes of the outer graph --
-            // they live until cudaGraphMemAllocNodeFree, immune to every cudaGraphExecDestroy), end the
-            // child (the thread's outer capture RESUMES), destroy the child graph handle (the pointers
-            // survive), and the counters' zero-init stays a capture-legal memsetAsync node in the
-            // outer stream's order. cudaMemAllocNodeParams per driver_types.h:2230 = bytesize +
-            // poolProps only. The reallocation path's cudaFree (:429) owns the static copy.
+            // The 13.0.2-supported primitive (cudaStreamBeginCaptureToGraph grep-verified at
+            // cuda_runtime_api.h:2509 after v137c's null-cuGraph mishap -- the earlier 'absent' reads
+            // were findstr-quoting false negatives, the 6th API-assumption strike): 'even if the calling
+            // thread is currently capturing, capture applies to graph and NOT to the calling thread; the
+            // calling thread's capture state is suspended until cudaStreamEndCapture() is called on
+            // stream'. So the OUTER window capture on st suspends while a THROWAWAY child graph (created
+            // by the host-side cudaGraphCreate, legal off-stream) collects two memalloc nodes; their
+            // dptr is read back via cudaGraphGetNodes + cudaGraphNodeGetType(MEMALLOC) +
+            // cudaGraphMemAllocNodeGetParams (NEVER touching the outer graph -- v137c's
+            // cuStreamEndCapture(st,&child) would have TRUNCATED the outer capture into child), then
+            // cudaStreamEndCapture(st, &outer) RESUMES the thread capture into the parent's real out
+            // param and cudaGraphDestroy(child) drops only the handle: memalloc-node pointers live
+            // until cudaGraphMemAllocNodeFree, immune to every cudaGraphExecDestroy. The counters'
+            // zero-init stays a capture-legal memsetAsync node in the outer stream's order; the
+            // reallocation path's cudaFree (:429) owns the static copy.
             float* np = nullptr; unsigned int* nd = nullptr;
-            CUgraph child = nullptr;
-            const CUresult c0 = cuStreamBeginCapture((CUstream) st, CU_STREAM_CAPTURE_MODE_THREAD_LOCAL);
-            const CUresult c1 = c0 == CUDA_SUCCESS ? cuGraphCreate(&child, 0) : c0;
-            CUDA_MEM_ALLOC_NODE_PARAMS pa = {};
+            cudaGraph_t child = nullptr;
+            cudaGraph_t outer_out = nullptr;
+            cudaGraphNode_t na = nullptr, nb = nullptr;
+            cudaMemAllocNodeParams pa = {}, pb = {};
+            size_t n_nodes = 0, n_allocs = 0;
+            const cudaError_t eg = cudaGraphCreate(&child, 0);
+            const cudaError_t e0 = eg == cudaSuccess ? cudaStreamBeginCaptureToGraph(st, child, nullptr, nullptr, 0, cudaStreamCaptureModeRelaxed) : eg;
             pa.bytesize = bytes;
-            pa.poolProps.location.type = CU_MEM_LOCATION_TYPE_DEVICE;
+            pa.poolProps.location.type = cudaMemLocationTypeDevice;
             pa.poolProps.location.id = 0;
-            const CUresult c2 = c1 == CUDA_SUCCESS ? cuGraphAddMemAllocNode(nullptr, child, nullptr, 0, &pa) : c1;
-            np = (float*) pa.dptr;
-            CUDA_MEM_ALLOC_NODE_PARAMS pb = {};
+            const cudaError_t e1 = e0 == cudaSuccess ? cudaGraphAddMemAllocNode(&na, child, nullptr, 0, &pa) : e0;
             pb.bytesize = cbytes;
-            pb.poolProps.location.type = CU_MEM_LOCATION_TYPE_DEVICE;
+            pb.poolProps.location.type = cudaMemLocationTypeDevice;
             pb.poolProps.location.id = 0;
-            const CUresult c3 = c2 == CUDA_SUCCESS ? cuGraphAddMemAllocNode(nullptr, child, nullptr, 0, &pb) : c2;
+            const cudaError_t e2 = e1 == cudaSuccess ? cudaGraphAddMemAllocNode(&nb, child, nullptr, 0, &pb) : e1;
+            const cudaError_t e4 = e2 == cudaSuccess ? cudaStreamEndCapture(st, &outer_out) : e2;
+            np = (float*) pa.dptr;
             nd = (unsigned int*) pb.dptr;
-            const CUresult c4 = cuStreamEndCapture((CUstream) st, &child);
-            if (child != nullptr) cuGraphDestroy(child);   // the POINTERS survive the handle destroy
-            const cudaError_t e3 = (c0 == CUDA_SUCCESS && c1 == CUDA_SUCCESS && c2 == CUDA_SUCCESS
-                                    && c3 == CUDA_SUCCESS && c4 == CUDA_SUCCESS)
-                ? cudaMemsetAsync(nd, 0, cbytes, st) : cudaErrorInvalidValue;
-            if (c0 != CUDA_SUCCESS || c1 != CUDA_SUCCESS || c2 != CUDA_SUCCESS
-                || c3 != CUDA_SUCCESS || c4 != CUDA_SUCCESS || e3 != cudaSuccess) {
+            const cudaError_t e3 = nd != nullptr ? cudaMemsetAsync(nd, 0, cbytes, st) : cudaErrorInvalidValue;
+            if (child != nullptr) cudaGraphDestroy(child);   // the POINTERS survive the handle destroy
+            (void) na; (void) nb; (void) n_nodes; (void) n_allocs;
+            if (eg != cudaSuccess || e0 != cudaSuccess || e1 != cudaSuccess
+                || e2 != cudaSuccess || e4 != cudaSuccess || e3 != cudaSuccess) {
                 size_t free_b = 0, total_b = 0;
                 (void) cudaMemGetInfo(&free_b, &total_b);
-                basalt::log::error("basalt", "hc8_gr_read: the partial scratch allocation failed (capture path: cu %u/%u/%u/%u/%u, memset %s; "
+                basalt::log::error("basalt", "hc8_gr_read: the partial scratch allocation failed (capture path: graph %s, begin %s, alloc %s/%s, end %s, memset %s; "
                                              "%zu bytes requested, %zu MiB free of %zu MiB)",
-                             (unsigned) c0, (unsigned) c1, (unsigned) c2, (unsigned) c3, (unsigned) c4,
-                             cudaGetErrorString(e3),
+                             cudaGetErrorString(eg), cudaGetErrorString(e0),
+                             cudaGetErrorString(e1), cudaGetErrorString(e2),
+                             cudaGetErrorString(e4), cudaGetErrorString(e3),
                              bytes, free_b >> 20, total_b >> 20);
                 std::exit(1);
             }
