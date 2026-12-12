@@ -442,11 +442,21 @@ bool hc8_gr_read_multi(const FusedGrArgs* a, int n_tok, int64_t n_embd, int64_t 
             const cudaError_t ej = ee == cudaSuccess ? cudaEventCreateWithFlags(&j2, cudaEventDisableTiming) : ee;
             const cudaError_t ef = ej == cudaSuccess ? cudaEventRecord(f2, st) : ej;   // fork: the child graph inherits the outer order
             cudaMemAllocNodeParams pa = {}, pb = {};
+            // the 02:38 header read: cudaMemPoolProps.allocType's doc -- 'Currently must be specified as
+            // cudaMemAllocationTypePinned' -- the zero-init left it at enum value 0 (Invalid) ->
+            // 'alloc: invalid argument' on the FIRST AddMemAllocNode. cudaMemAllocNodeParams itself
+            // (driver_types.h:2230) carries ONLY poolProps/accessDescs/accessDescCount/bytesize/dptr.
+            // handleTypes=0 (cudaMemHandleTypeNone) is the documented requirement for graph memalloc
+            // nodes ('IPC is not supported'); maxSize=0 = system default; reserved[]=0 from {}.
+            pa.poolProps.allocType = cudaMemAllocationTypePinned;
+            pa.poolProps.handleTypes = cudaMemHandleTypeNone;
             pa.bytesize = bytes;
             pa.poolProps.location.type = cudaMemLocationTypeDevice;
             pa.poolProps.location.id = 0;
             const cudaError_t e1 = ef == cudaSuccess ? cudaGraphAddMemAllocNode(nullptr, sc, nullptr, 0, &pa) : ef;
             np = (float*) pa.dptr;
+            pb.poolProps.allocType = cudaMemAllocationTypePinned;
+            pb.poolProps.handleTypes = cudaMemHandleTypeNone;
             pb.bytesize = cbytes;
             pb.poolProps.location.type = cudaMemLocationTypeDevice;
             pb.poolProps.location.id = 0;
