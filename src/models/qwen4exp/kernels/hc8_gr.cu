@@ -139,7 +139,17 @@ __device__ void hc8_down(const Hc8Gr& p, int c, int grp) {
     namespace cg = cooperative_groups;
     constexpr int NW = DOWN_THREADS / 32;
     __shared__ float red[NW][DOWN_ROWS + 1][TT];   // the rows' dot products, then the sum of squares
-    float* const part = p.part + ((size_t) (p.t_base / TT) * gridDim.y + grp) * ((MAX_HC + 1) * TT) + c * TT;
+    // the step-9 v139b (GLM round-9 §7.1 + Qwen §7, RESOLVED against upstream v0.7.1 blob 3d3e8a2c):
+    // upstream read the peers through cl.map_shared_rank(&part[0][0], cc) (:180) -- CTA cc's OWN
+    // [DOWN_ROWS+1][TT] shared slice; the global rebase (ba5b855d, step-4) must therefore lay the row
+    // out as [stream c][r][t]: stride MAX_HC*(DOWN_ROWS+1)*TT = 160 floats/row (729*160*4B == the
+    // measured 116,640) + slot c*(DOWN_ROWS+1)*TT = c*40. The reader's cc*(MAX_HC+1)*TT == cc*40 was
+    // ALWAYS right; the writer's shared-era '+ c*TT' (8d94cb65) made streams 1..3 read slot
+    // floor(cc/5)+... territory -- a silent WRONG-VALUES bug on every hc8 lane with hc>=2 (the
+    // 03:26 ctest RC=0 predates this fix and evidently pinned hc=1 or missed the writer side --
+    // re-run hc8_parity on v139b as the gate). The :218 tail store
+    // needs (kWantMax-1)*160 + 3*40 + 8 = 185,752 < kPartBytes = 185,760 -- exactly in bounds.
+    float* const part = p.part + ((size_t) (p.t_base / TT) * gridDim.y + grp) * (MAX_HC * (DOWN_ROWS + 1) * TT) + c * ((DOWN_ROWS + 1) * TT);
     // part[0 .. DOWN_ROWS * TT - 1] this CTA's rows' dot products, part[DOWN_ROWS * TT + t] its stream's sum of
     // squares; the peers read the same layout through p.part (the cluster's shared memory, in global).
     const int D = p.n * p.hc, nrows = p.lr + p.ninj, ns = p.n / 4;
