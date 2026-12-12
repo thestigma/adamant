@@ -88,3 +88,17 @@ document the invariants that must survive.
    invisible to a `strip`-string sweep — the residual sweep must ALSO grep the call
    pattern with `nullptr` in the removed slot, or lean on the build gate (the 12-12
    #11 fixup `a37ecc2a`: 3 such sites in `layer.cpp`/`dec_moe_host.cuh` macros).
+
+## E. Open DEVIATION calls — resolution log
+
+The 4 DEVIATION rows the goal-#1 audit left for reviewer judgement
+(`drift-audit-2026-12-12/DRIFT-AUDIT.md` rows 43/46/137/155/218), worked on the
+post-green-battery pass. Row 224 (`bf16_dequant_row`) went with §C.
+
+| Row | Item | Call | Evidence |
+|---|---|---|---|
+| 46 | `raise_flag` rewrite | **REVERTED to upstream** (`edd4b61d`) | Body verified byte-identical to `git show v0.7.1` — the plain 4-line `atomic_ref` CAS loop. The rewrite's own comment already recorded the 'stale cached line' diagnosis as wrong and the lane as dead on the solo path; the surviving 'CAS never lowers the word' argument IS upstream's loop (lock cmpxchg is a full x86 barrier regardless of the memory-order tags). |
+| 218 | `data/profiles/qwen4exp-48x256.prof` | **KEEP version-tracked** | `shipped_profiles()` only hard-requires `qwen4exp-48x512`, but `qfn_run.cpp:91-97` auto-resolves `install_root()/data/profiles/<arch>-<L>x<E>.prof` and `serve` **fatals** when absent — and the Strix lane bats pass no `--expert-profile`. The green battery therefore *proves* the file is required inside the clone's `install_root()`; moving it box-side would break every lane launch. |
+| 43 | serve_poll watchdog `20 s -> 120 s` | **PENDING (measured)** | Re-validated against the pre-cleanup journal (`ring N observed at X ms`, 5,834 samples over 62 cold boots in the 12-11/12-12 smoke log): cold first-window worst single-layer wait 167-403 ms typical, **5,447 ms absolute worst** (a single pre-v110 variant); `ring 48` full-window max 406 ms. So 20 s = 3.7x headroom over the worst wait ever recorded and 120 s = 22x — the '20 s could not cover a cold first CPU-tier dispatch' claim is not supported by the data. Revert is data-supported; the remaining trade-off is wedge-detection latency on the brain lane, so it is a reviewer call. |
+| 137/155 | `landed_pin` ordering + forced `cudaHostAllocPortable` | **PENDING (gate cost)** | `set_peer_portable(o.peer_device >= 1 \|\| split_mode)` (`qfn_run.cpp:175`) means the **solo lane resolves to `false`**, so reverting to `peer_portable() ? Portable : 0` *changes* solo-lane alloc flags away from the proven `Portable`. Row 155 requires the #2 battery (48/48 rings + triple 3/3) before flipping; a true two-card run additionally contends with the Ti 8084 brain's card. Keep until that gate is authorised. |
+
