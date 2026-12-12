@@ -1,0 +1,85 @@
+# Deviation map: Adamant rebase v0.7.1 → rebase branch
+
+<!-- hermes_session=local-adec30d97d0cbe8306ad3ff8b7d6f38e15ec9be79dfb89da8a9cf554f3537fb7 created=2026-12-12 purpose="Deviation index for future 0.7.x rebases" -->
+
+For the NEXT incremental rebase (0.7.2, 0.7.3 ...): this is the short map of where this
+branch intentionally deviates from upstream Basalt `v0.7.1`, and which families are
+EXPECTED conflicts vs which should be re-diffed against upstream hunks.
+
+Full per-hunk evidence: `rebase-run/drift-audit-2026-12-12/DRIFT-AUDIT.md` +
+`git log v0.7.1..HEAD` (every cleanup commit cites `DRIFT-AUDIT-2026-12-12`).
+Milestone narrative: `rebase-run/MILESTONE-2026-12-12.md`.
+
+## A. Blackwell-only replacements (expected, quarantined — low conflict risk)
+
+- **Exclude-by-CMake** (files stay on disk, never built): `moe_fp4.cu`, `fp4_dense.cu`,
+  `mid_chain*.cu`, `expert_fp4.cpp`, `attn_chain_*.cuh`; v0.7.1-only surfaces carved
+  following `043b67fa` semantics (`fp4_fused_layout`, `Fp4FusedPtrs`, `kPeerNoFp4Rows`,
+  `fp4::warm`, `narrow_bf16_parity`).
+- **Single-CC arch gate**: v0.7.1's `add_compile_definitions(BASALT_CUDA_CC=...)` cannot
+  express `86;89`; configure one capability at a time, CI builds `89` and `86` separately
+  (`86a`/`89a` do not exist — `BASALT_CUDA_ARCH_A` falls back below CC 90).
+- **sm_8x source guards** on the `basalt::prefill::i8::` closure (`prefill_i8`,
+  `window_gemm`, `kernels_tile`) — a hard qwen4exp dependency.
+- **Replacement kernels**: `dense_tc`/`dense_sk` FP16/INT8 tensor-core paths stand in for
+  FP8/NVFP4; MMQ retained.
+- **`install_root()`** supersedes adamant's `module_dir()` expert-profile lookup;
+  `experts.cpp Group::compute` dropped the `if (fp4_l) return compute_fp4(...)` branch
+  (v0.7.1 already absorbed `core::progress_beat()`).
+
+## B. Non-Blackwell structural deviations (the real forks — review these first on rebase)
+
+All born from the step-9 wedge/IMA hunt on our regime (WDDM + sm_86 + multi-stream CUDA
+graphs + 2-GPU), NOT from the Blackwell replacement. Keep the shapes; re-read the
+comments before touching.
+
+1. **verify capture-graph cycle-cut lineage (v46→v116)** — `record_moe.cpp`,
+   `record_layer.cpp`: the `lz_fork_`/`lz_join_` fork edges, the `!lz_forked` skip of the
+   `ev_join_[l]` wait, the `ev_ring_join_` re-join history, and the **v110 `stop=nullptr`**
+   lazy-commit shape (`gdn_commit_lazy(..., nullptr, ring, ...)`) — the single-line
+   removal of the cross-window `cseen` spin. DO NOT touch the waits' topology; the
+   comments name each bisected variant.
+2. **commit-graph host→GPU doorbell (v53)** — `commit.cpp`: `gdn_commit_begin` reads the
+   MAPPED host word `h_commit_` (not the device alias `m_commit_`) as the graph's first
+   node — the proven host->GPU doorbell idiom closing the cross-window cycle.
+3. **hc8_gr scratch reservation contract** — `hc8_gr.cu`: `hc8_gr_reserve()` must run at
+   init OUTSIDE any capture (v139, dual UAF from core.15668); capture-time first touch is
+   a LOUD `std::exit(1)` (v135c), never an in-capture `cudaMallocAsync`; `part[]` row
+   stride `(MAX_HC+1)*TT` + `blockIdx.z` tile slot (v140 — the reader was always right).
+4. **wait_abort device-witness protocol** — `wait_abort.cu/hpp`: `wait_abort_code/text/
+   release/clear` + the v112/v118/v124 **destroy-then-NULL** handle resets (real
+   use-after-destroy fixes) and the v123b `q()` null-guard shape.
+5. **PDL-tolerant capture retry state machine (v44)** — `capture.cpp`: a T=1 PDL capture
+   failing with 'unjoined work' while `rerr` is EMPTY is a benign WARNING — `retry_plain`
+   tolerates it; every other restructure made it fatal historically.
+6. **run_end `lz_s_` sync + E1 abort gate** — `execution.cpp`: `cudaStreamSynchronize
+   (lz_s_)` (an orphan lazy commit's bound burns the NEXT window's marks otherwise) and
+   `wait_abort_code() != 0 → release_gpu_waits(0) → return -1`.
+7. **open DEVIATIONs (revisit each rebase)**: the serve_poll watchdog `20 s → 120 s`
+   (cold CPU-tier first dispatch rationale — re-validate, revertible); `g_pair = 22` /
+   `DEC_*` exp_flag tables where they diverged.
+
+## C. Instrumentation debt REMOVED 2026-12-12 (do not resurrect on merge)
+
+Removed by the drift-audit pass (each in `git log`): the `ev_query/ev_record/ev_chk`
+registry, `v117/v125 CHK` brackets, `BASALT_PF_SYNC` hard-sync, per-ring `ring NN
+observed` journal, `KV-MAP/KV-UNMAP` journal, `BASALT_GRAPH_DUMP_DIR` dot blocks,
+`v113 ev_pre_/ev_post_` vectors, `v123 dm_note` events grid, `v95 g_basalt_graph_stamp`,
+`v108 h_cseen` pre-raise (dead since v109), round-9 §6 `cudaPointerGetAttributes`
+discriminator, `CUDA::cuda_driver` 88-site CMake sweep (0 `cu*` calls remain), dead
+`bf16_dequant_row`, `ENGINE_SILENCE_S` 1800→300 revert, and the `m_strip` 64-word
+witness page (see `DRIFT-AUDIT #11`). If an upstream merge re-adds similar probes,
+re-check the removal rationale first — two of these families (query-NotReady,
+dropped-record) caused live regressions during removal; the fixups in `git log`
+document the invariants that must survive.
+
+## D. Rebase recipe (iterative 0.7.x)
+
+1. `git checkout -b rebase/basalt-0.7.N upstream/0.7.N` and replay this branch's
+   commit series by family (A → B.1..B.6 → tests/CI), NOT by cherry-pick order.
+2. Re-run the gates in order: compile (catches dropped-`+cudaEventRecord` misses),
+   then SERVE (catches capture-ordering breaks — `dense_tc_pair` `exit(1)` with
+   'previous error during capture' = an in-capture event waited without record, see
+   fixup-3), then the battery vs `rebase-run/battery-*/results.jsonl`.
+3. Audit unwrap batches 1:1: every `-wrapper_call` needs its `+raw_call` line —
+   a deleted RECORD is compile-silent but capture-FATAL (the 12-12 lesson).
