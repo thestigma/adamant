@@ -91,8 +91,7 @@ struct GdnLazyPf {
     const unsigned long long* abort = nullptr;
 };
 void gdn_commit_lazy(const GdnCommitLayers& a, CommitCtl* ctl, int must_layers, const uint32_t* stop,
-                     uint32_t stop_value, void* stream, int blocks, const GdnLazyPf* pf = nullptr,
-                     uint32_t* strip = nullptr);
+                     uint32_t stop_value, void* stream, int blocks, const GdnLazyPf* pf = nullptr);
 /// The lazy counter of a new CommitCtl: nothing owed until the first begin kernel.
 bool gdn_commit_lazy_none(CommitCtl* ctl);
 /// gdn_conv_l2_multi over a segmented window: every row's conv from its own segment's history (hist_off floats past
@@ -143,7 +142,6 @@ struct WordCopyList {
 };
 void word_copy_list(const WordCopyList& l, void* stream);
 /// the GPU's %globaltimer (ns) into buf[i] (a one-thread kernel: the verify window's stage profiler).
-void strip_stamp(volatile uint32_t* w, uint32_t value, void* stream);   // the step-9 GLM §3: mapped-word device stamp (graph node)
 void gpu_stamp(unsigned long long* buf, int i, void* stream);
 
 // ---- a layer whose routed experts are all in VRAM needs nothing from the host

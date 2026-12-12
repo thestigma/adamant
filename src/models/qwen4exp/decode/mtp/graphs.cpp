@@ -17,16 +17,6 @@ bool finish_capture(cudaStream_t cs, bool ok, cudaGraphExec_t& exec, const char*
         err = std::string("mtp: ") + what + " capture: " + cudaGetErrorString(ce);
         return false;
     }
-    // TEMPORARY discriminator (drift-audit follow-up, remove once the dense_tc_pair exit is root-caused):
-    // the v60-era env-gated dot -- if mtp-prefill.dot appears with the dump env set, the mtp capture
-    // succeeded and the poison is between it and the first verify dense_tc_pair; if absent, EndCapture
-    // itself failed and 'what' names the capture.
-    if (const char* dir = getenv("BASALT_GRAPH_DUMP_DIR")) {
-        char dpath[512];
-        snprintf(dpath, sizeof dpath, "%s/mtp-%s.dot", dir, what);
-        cudaGraphDebugDotPrint(graph, dpath, cudaGraphDebugDotFlagsVerbose);
-        cudaGetLastError();   // a print failure must never fail the capture
-    }
     cudaGraphDestroy(graph);
     // an explicit upload: the first launch's implicit one blocked behind a device-side spin (src/core/verify/)
     cudaGraphUpload(exec, cs);

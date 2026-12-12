@@ -25,26 +25,13 @@ bool Verifier::dm_begin(std::string& err, DecodeGaps* gm) {
     *(volatile uint32_t*) (dm_->h_w + 48) = 0;
     *(volatile uint32_t*) (dm_->h_w + 52) = 0;
     *(volatile uint32_t*) (dm_->h_w + 60) = 0;
-    // the step-9 null-guard (the 01:38 EXCEPTION_ACCESS_VIOLATION write to 0x0 while reading the
-    // prompt: dm_begin runs before the mapped() chain fills these on a partially-initialized lane)
-    if (dm_->h_cseen != nullptr)
-        *(volatile uint32_t*) dm_->h_cseen = 0;   // the step-9 6.4: cseen resets per window (it never did --
-                                                   // an orphan commit's stop compare saw the PREVIOUS window's marks)
-    // the step-9 7a990e29 proof: with the 6.4 remap REVERTED (h_cseen = nullptr) the device word
-    // kept the PREVIOUS window's marks across dm_begin -- the strip[9] = 33 write lands in
-    // microseconds (same thread, after the 0x80000000 mark) while the dump read cseen = 0 (the
-    // cudaMalloc'd word is never zeroed per window AND the __ldcg reader caches L1-stale).
+    // the step-9 7a990e29 proof: the device cseen word kept the PREVIOUS window's marks across
+    // dm_begin -- the cudaMalloc'd word is never zeroed per window AND the __ldcg reader caches
+    // L1-stale. The h_cseen/h_pub mapped twins (never assigned non-null since v109/v71) and the
+    // strip's per-window resets went with the drift-audit #11 pass.
     if (dm_->cseen != nullptr)
         cudaMemsetAsync(dm_->cseen, 0, 4, cs_);   // the window's own stream: ordered after the
                                                    // previous window's last combine mark
-    if (dm_->h_pub != nullptr)
-        for (int64_t i = 0; i < dm_->rings; ++i)   // the step-9: the doorbell array resets per window too
-            *(volatile uint32_t*) (dm_->h_pub + i * 4) = 0;
-    for (int i = 0; i < 10; ++i)   // the step-9 progress strip: unambiguous per-window words (Qwen4Max 6.6)
-        *(volatile uint32_t*) (dm_->h_strip + i) = 0;
-    if (dm_->h_strip != nullptr)
-        for (int i = 41; i <= 44; ++i)   // the step-9 GLM §3: the entry (41) + [B]/[D]/[D'] (42-44) stamps reset per window
-            *(volatile uint32_t*) (dm_->h_strip + i) = 0;
     if (dm_->tag && dm_->tag_dirty) {   // a released window left rows written: back to unwritten
         for (size_t i = 0; i < dm_->rows_words; ++i)
             ((volatile uint32_t*) dm_->h_rows)[i] = basalt::kernels::dec_moe_tag_word();

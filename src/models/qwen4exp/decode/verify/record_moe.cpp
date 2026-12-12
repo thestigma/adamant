@@ -54,7 +54,7 @@ bool Verifier::WindowRecorder::post(int64_t l) {
         const auto& f = lay.fmt[(size_t) l];
         const NativeExpertLayout L = native_expert_layout(f.gu_type, f.d_type, f.n_embd, f.n_ff, 0.0f, f.up_type);
         native_expert_grouped(L, gp, gs, gn, p_dst, p_tok, cap, cap,
-                              v_.nat_xq_, v_.hit_scratch_, dst_buf, cs, gy, (uint32_t*) v_.dm_->m_strip);
+                              v_.nat_xq_, v_.hit_scratch_, dst_buf, cs, gy);
     };
     // the step-9 cycle cut: lz_next/pf hoisted to function scope so the relocated lazy-commit
     // branch (below the ev_join_[l] wait) sees them; the dm block still fills pf.
@@ -115,18 +115,10 @@ bool Verifier::WindowRecorder::post(int64_t l) {
             // lz_fork_ edge (the 09:15 pre-cut :104 shape) with the live :216 skip --
             // the v46 x live-guard cross was never smoked; v56 mapped cseen + v60
             // dumps + v62/v63 priority/PDL exonerations all stay
-            cudaEventRecord(v_.lz_fork_, cs);   // the step-9 v64 fork point: the :118 wait below AND the v110 stop=nullptr sibling proof (:132-134 'lz_fork_ records at :119') require the in-capture record -- 3706ca81's unwrap dropped it (DRIFT-AUDIT-2026-12-12 fixup-3)
+            cudaEventRecord(v_.lz_fork_, cs);   // the step-9 v64 fork point: the :118 wait below AND the v110 stop=nullptr sibling proof require the in-capture record (restored by drift-audit fixup-3 after 3706ca81 dropped it)
             cudaStreamWaitEvent(v_.lz_s_, v_.lz_fork_, 0);
-            // the step-9 v108: the DIAGNOSTIC pre-raise -- the host writes the ring's mark
-            // into cseen (the v99b Portable page) BEFORE the lazy commit's launch, so
-            // tier_wait's stop poll sees the value at its FIRST read: if the run passes,
-            // the sole broken leg is the GPU->host visibility of the combine's :380 mark
-            // (the host's own dm_note read lands per v99b, so the address is right); if it
-            // still wedges at kind 32, the commit polls a DIFFERENT translation than the
-            // host writes -- and the v99b alias itself is the flaw. NOT a fix: the ring
-            // order (the 258993f2 re-poll's premise) is intentionally violated for one run
-            if (v_.dm_->h_cseen != nullptr)
-                *(volatile uint32_t*) v_.dm_->h_cseen = (uint32_t) ring;
+            // the v108 h_cseen DIAGNOSTIC pre-raise (the seventh-translation-class probe on the
+            // never-assigned h_cseen twin) went with the drift-audit #11 pass.
             gdn_commit_lazy(lazy_args, v_.commit_ctl_,
                             lazy_layer(l + 1) ? (int) (gdn_idx[(size_t) (l + 1)] - gdn_first) : 0,
                             // the step-9 v110 (Qwen4Max round-6 §2): stop=nullptr -- the
@@ -144,8 +136,7 @@ bool Verifier::WindowRecorder::post(int64_t l) {
                             // early-return skips tier_wait entirely, lz_join_ fires
                             // promptly, and NOTHING waits on cseen -- the single-line
                             // removal of the fragile cross-stream dependency class
-                            nullptr, ring, v_.lz_s_, v_.fin_blocks_, &pf,
-                            (uint32_t*) v_.dm_->m_strip);
+                            nullptr, ring, v_.lz_s_, v_.fin_blocks_, &pf);
             cudaEventRecord(v_.lz_join_, v_.lz_s_);
             lz_open = true;
             lz_forked = true;   // the step-9 v2 shape (bisected: v4's fork-below-:189 fixes the
@@ -173,13 +164,13 @@ bool Verifier::WindowRecorder::post(int64_t l) {
         } else {
             v_.landed_glue_ = false;
             native_expert_grouped(L, P->ptr, P->start, P->counts, P->dst, P->tok, cap, cap,
-                                  gx, v_.hit_scratch_, parts_out, cs, 0, (uint32_t*) v_.dm_->m_strip);
+                                  gx, v_.hit_scratch_, parts_out, cs, 0);
         }
         if (v_.dm_->stage_src != nullptr && v_.batch_rec_) {   // the staged share, once its copy is in staging
             cudaStreamWaitEvent(cs, v_.dm_->st_join, 0);
             PdlScope pst(false);
             native_expert_grouped(L, P->sptr, P->sstart, P->scounts, P->sdst, P->stok, cap, cap, gx,
-                                  v_.hit_scratch_, parts_out, cs, kPcieGroupRows, (uint32_t*) v_.dm_->m_strip);
+                                  v_.hit_scratch_, parts_out, cs, kPcieGroupRows);
         }
         stamp(l, 20);
         stamp(l, 21);
@@ -306,9 +297,7 @@ bool Verifier::WindowRecorder::post(int64_t l) {
         try {
             dec_moe_combine(v_.parts_, v_.dm_->m_rows, v_.m_ymiss_, v_.dm_->plan, v_.w_, v_.shared_, v_.bo_, N, K, n, nullptr, nullptr,
                             ring, cs, !v_.dm_->tags, tag_done, v_.dm_->tags ? v_.m_flag_ : nullptr, v_.dm_->cseen,
-                            sh_read ? v_.sh_g_ : nullptr, (uint32_t*) v_.dm_->m_strip, v_.dm_->h_ring + (ring - 1),
-                            v_.dm_->landed, 0,   // gstamp: the v95 witness counter is gone (drift-audit #11 pass)
-                            v_.dm_->tags ? (uint32_t*) v_.dm_->landed_pin : nullptr);   // v98: the Portable page (slot 0)
+                            sh_read ? v_.sh_g_ : nullptr, v_.dm_->h_ring + (ring - 1), v_.dm_->landed);
         } catch (const std::exception& e) { err = "verify combine: " + std::string(e.what()); return false; }
     } else if (n == 1 && l + 1 < v_.le_ && !cvec().covers(l) && dec_hc && K <= 16) {
         // a one-token step: the next layer's first read forms it (flush_comb when that read does not apply it); a
@@ -366,7 +355,7 @@ bool Verifier::WindowRecorder::dense_ffn(int64_t l, const LayerView& v) {
     try {
         PdlScope psh(false);
         native_quantize_q8_1(v_.mixed_, v_.xq_, (int) N, n, cs);
-        shared_expert_multi_rows(n, nsw, nullptr, v_.sh_gate_, v_.sh_up_, v_.bo_, N, g.n_ff, cs);
+        shared_expert_multi_rows(n, nsw, v_.sh_gate_, v_.sh_up_, v_.bo_, N, g.n_ff, cs);
     } catch (const std::exception& e) {
         err = std::string("verify dense feed-forward: ") + e.what();
         return false;

@@ -303,8 +303,7 @@ void dec_moe_combine(const float* parts, const float* peer_rows_m, const float* 
                      const volatile uint32_t* peer_done_m, const volatile uint32_t* host_flag_m, uint32_t ring,
                      void* stream, bool dep = false, const volatile uint32_t* tag_done = nullptr,
                      const volatile uint32_t* cpu_done = nullptr, unsigned int* cpu_seen = nullptr,
-                     const float* shared_gate = nullptr, uint32_t* strip = nullptr,
-                     const DmRing* ring_hdr = nullptr, volatile const unsigned* landed = nullptr,
-                     unsigned gstamp = 0, uint32_t* pin_mark = nullptr);   // the step-9 v95/v98
+                     const float* shared_gate = nullptr,
+                     const DmRing* ring_hdr = nullptr, volatile const unsigned* landed = nullptr);
 
 }  // namespace basalt::kernels

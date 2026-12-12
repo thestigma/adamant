@@ -289,17 +289,9 @@ int Verifier::serve_poll(PoolMultiFn pool, void* user, std::string& err) {
         if (*seq < want) {
             if ((++fl_.spins & 1023u) != 0) return 0;
             if (basalt::kernels::wait_abort_code() != 0) {   // the step-9 E1: a bounded device wait
-                // aborted -- stop serving garbage rings; report the TRUE layer and dump at the wedge.
-                // the step-9 v87: the v76 strip[56] witness RE-ADDED (the v77-v86 churn
-                // silently lost the execution.cpp edit -- which retro-invalidates the
-                // 'strip[56]=0 => the gate never opened' inference the v77/v86 commits
-                // cite), plus release_gpu_waits BEFORE dm_note() with the words-only 0 ms
-                // arm: v86 proved strip[57]=1 (the 60 s break runs) while 58/59/60=0 --
-                // only the ring-33 lead thread reaches the raise, so the host's sticky
-                // word may never land for this gate; strip[53/54/55] then name
-                // release_gpu_waits' own path on the 500 line for the first time
-                if (dm_ != nullptr && dm_->h_strip != nullptr)   // v90: the real member name
-                    *(volatile uint32_t*) (dm_->h_strip + 56) = 0x03800000u | 1u;
+                // aborted -- stop serving garbage rings; report the TRUE layer and dump at the wedge
+                // (the v76/v87 strip[56] gate witness went with the drift-audit #11 pass; the
+                // release_gpu_waits-BEFORE-dm_note words-only 0 ms arm stays).
                 const bool drained = release_gpu_waits(0);
                 const std::string words = dm_note();
                 err = "verify: device wait aborted at layer " + std::to_string(l) + words + released_note(drained) + peer_released();
@@ -343,8 +335,6 @@ int Verifier::serve_poll(PoolMultiFn pool, void* user, std::string& err) {
         } else if (pool != nullptr)
             pool(user, h_x_, h_ids_, n, ss.k,
                  h_ymiss_, l);
-        if (dm_ != nullptr)
-            *(volatile uint32_t*) (dm_->h_strip + 4) = want | 0x00100000u;   // strip site 4: the pool returned
         progress_tick();
         std::atomic_thread_fence(std::memory_order_seq_cst);
         basalt::platform::store_fence();

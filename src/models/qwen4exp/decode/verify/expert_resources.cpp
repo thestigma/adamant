@@ -106,11 +106,10 @@ bool Verifier::dm_init(std::string& err) {
     d->x_stride = (size_t) (T * N);
     d->xq_stride = (size_t) (T * (N / 32) * 36);
     // the step-9 v99b: landed_pin's cudaHostAllocPortable allocation MOVED before the ok
-    // chain -- v99's :165 alias would have captured a null landed_pin (the :169 arm runs
-    // after the chain); the Portable page is the ONLY allocation a GPU->host store provably
-    // lands on (v98's 15:22 dump: 'pin 32' from the same :343 store that leaves cseen=0 on
-    // the mapped(4) v56 page AND on m_strip word 64 -- the same page whose sites 0..62 all
-    // land; the word-64 offset crosses a 4 KiB BAR granule the witness stores never touch)
+    // chain -- the Portable page is the ONLY allocation a GPU->host store provably lands on
+    // (v98's 15:22 dump: 'pin 32' from the same :343 store that left the mapped v56 page's
+    // cseen at 0). (The 64-word m_strip witness page this rationale compared against went
+    // with the drift-audit #11 pass.)
     d->landed_pin = nullptr;
     if (cudaHostAlloc((void**) &d->landed_pin, DecMoe::kPinSlots * 4, cudaHostAllocPortable) != cudaSuccess) {
         cudaGetLastError();
@@ -122,7 +121,6 @@ bool Verifier::dm_init(std::string& err) {
               cudaMalloc((void**) &d->ctr, 64) == cudaSuccess && cudaMemset(d->ctr, 0, 64) == cudaSuccess &&
               cudaMemset(d->res1, 0xff, (size_t) LE * 4) == cudaSuccess &&
               mapped((size_t) d->rings * sizeof(DmRing), (void**) &d->h_ring, (void**) &d->m_ring) &&
-              mapped(128 * sizeof(uint32_t), (void**) &d->h_strip, (void**) &d->m_strip) &&   // the step-9: witnesses reached +33 on a 64-word page
               mapped((size_t) d->rings * d->x_stride * 4, (void**) &d->h_x, (void**) &d->m_x) &&
               mapped((size_t) d->rings * d->xq_stride, (void**) &d->h_xq, (void**) &d->m_xq) &&
               mapped(256, (void**) &d->h_w, (void**) &d->m_w) &&
@@ -133,56 +131,18 @@ bool Verifier::dm_init(std::string& err) {
               cudaMalloc(&d->xq_pub, d->xq_stride) == cudaSuccess &&
               cudaMalloc((void**) &d->pub, (size_t) d->rings * 16) == cudaSuccess &&
               cudaMemset(d->pub, 0, (size_t) d->rings * 16) == cudaSuccess &&
-              // (the step-9 6.4-generalization REVERTED: the mode-2 doorbell's atomicAdd/loads on a
-              // WC-mapped page are the last new host->device word standing behind the ring-1
-              // illegal access -- h_pub stays nullptr; the release/dm_begin arms null-check it.)
-              // the step-9 v56: cseen REMAPPED (the 6.4 shape, restored now that the WC
-              // bisect retired: the strip words 24/25 witness the commit's stop pointer in a
-              // DIFFERENT allocation than the mapped window page (words 26/27) -- a
-              // cudaMalloc'd device word the combine's st.release.sys can never reach, so
-              // the claim loop exits on must-layers and tier_wait times out on the stale
-              // bare mark (kind 32) while the host's D2H dump reads cseen=33 from the same
-              // page. The mapped page is the proven host<->GPU doorbell (h_flag_/h_epoch_/
-              // m_strip): the combine's .sys release lands where the commit's volatile read
-              // re-fetches, dm_begin's reset (:30) and dm_note's UINT32_MAX release (:73)
-              // hit the SAME word; h_cseen names the host view for those arms.
-              // the step-9 v71: v56/v68's cseen remapping RETIRED -- v67 proved the mark
-              // lands on m_strip (strip[51]=32) yet the mapped(4) page read 0, v68 moved
-              // cseen onto word 64 of the SAME proven page and v70's identity witnesses
-              // (strip[24]==strip[52]) still dump cseen=0: a GPU->host store NEVER lands on
-              // a *new* cudaHostAllocMapped allocation under this WDDM driver (the v56
-              // change was never the wedge's cause -- every v1-v55 run already had a
-              // device cseen). Back to the pre-6.4 plain device word (h_cseen=nullptr:
-              // dm_begin :30 and dm_note :79 already null-check); the surviving wedge
-              // trigger is the :216/:54 skip itself (v49/v54/v64/v65 wedges all pre-date
-              // the remap), which the next bisect removes.
-              // the step-9 v94: cseen re-aliased to word 64 of the PROVEN m_strip page --
-              // v71's 'a GPU->host store NEVER lands on a new allocation' inference was
-              // itself an artifact: the v68/v70 runs' strip[53/56]-style witnesses later
-              // proved the *store site* class (v90: 53/54/55/56 all land on dm_->h_strip),
-              // so the surviving difference is cseen's own cudaMalloc page vs the strip
-              // page the combine's st.release.sys :343 mark provably reaches (v67:
-              // strip[51]=32); the commit's :133 stop pointer and the host's dm_begin
-              // reset/dm_note release now hit the one word every witness class lands on
-              // the step-9 v99: cseen moves to the landed_pin Portable page (word 0 of
-              // the cudaHostAllocPortable allocation) -- v98's 15:22 run is the smoking
-              // gun: the SAME :343 volatile+fence store lands on landed_pin[0] ('pin 32'
-              // in the dump) while the m_strip+64 alias on the SAME page as every landing
-              // witness (strip[51]=32!) reads cseen=0: the word offset, not the page
-              // creation class, decides -- word 64 crosses a 4 KiB page boundary the
-              // WDDM BAR write-combining window treats as a separate coherence granule
-              // from the sites 0..62 the witnesses hammer; landed_pin is its own
-              // allocation, so word 0 is the only word (the :160 kPinSlots*4 page)
-              // the step-9 v109: cseen back to the cudaMalloc device word (h_cseen
-              // nullptr) -- v108's 16:07 run is the decisive isolation: the host's own
-              // pre-raise ((volatile uint32_t*) h_cseen) = ring BEFORE the launch left
-              // the dump reading 'cseen 4294967295' (dm_note's release) while tier_wait
-              // STILL timed out at kind 32 (v = 32): the GPU's poll never saw the value
-              // the host wrote to the Portable page -- v99b's h_cseen=cseen=landed_pin
-              // alias put the device-side poll and the host-side write on two
-              // translations of one allocation that are not coherent with each other on
-              // this WDDM driver; the device word is the only channel both the combine
-              // (:380) and the commit (:536) touch on the SAME GPU translation
+              // cseen: the PLAIN device word (the v109 final placement). The v56/v68/v94/v99b
+              // remappings all retired: v67/v70 proved a GPU->host store never lands on a NEW
+              // cudaHostAllocMapped allocation under this WDDM driver, v98 proved the Portable
+              // page's word 0 does land (landed_pin below), and v109's isolation was decisive:
+              // the host's own pre-raise to the Portable alias left the dump reading
+              // 'cseen 4294967295' while the commit's tier_wait STILL timed out at kind 32 --
+              // the device-side poll and the host-side write sat on two translations of one
+              // allocation that are not coherent on this driver. The device word is the only
+              // channel both the combine (:380 mark) and the commit (:536 stop) touch on the
+              // SAME GPU translation; dm_begin resets it per window (expert_execution.cpp).
+              // (h_cseen/h_pub mapped twins + the strip witnesses they were threaded through
+              // went with the drift-audit #11 pass.)
               cudaMalloc((void**) &d->cseen, 4) == cudaSuccess && cudaMemset(d->cseen, 0, 4) == cudaSuccess &&
               cudaMalloc((void**) &d->landed, (size_t) (d->rings + 1) * 4) == cudaSuccess &&
               cudaMemset(d->landed, 0, (size_t) (d->rings + 1) * 4) == cudaSuccess;
