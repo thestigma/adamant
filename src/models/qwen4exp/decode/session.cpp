@@ -1,6 +1,5 @@
 // src/models/qwen4exp/decode/session.cpp - one token through all 48 layers.  See the header for why the graphs are per-layer.
 #include "basalt/models/qwen4exp/decode/session.hpp"
-#include "basalt/kernels/wait_abort.hpp"   // the step-9 v119: ev_query registry
 #include "basalt/models/qwen4exp/kernels/mrope.hpp"
 #include "basalt/core/progress.hpp"
 #include "basalt/models/qwen4exp/decode/kv_arena.hpp"
@@ -897,7 +896,7 @@ bool session_loop(const ModelGeometry& g, int64_t pos, int32_t pos_base, Session
             // write to mapped pinned memory becomes host-visible only when the driver is entered.  The fence and the volatile read are kept because they are correct and cost nothing -
             // without them the ring's ordering against `x_f`/`ids`/`weights` is unstated - but they do not
             // remove the need for the call, and nothing here should be read as claiming they do.
-            const cudaError_t q = basalt::kernels::ev_query("session_loop.probe", probe);
+            const cudaError_t q = cudaEventQuery(probe);
             if (!rang && *seq >= want) {
                 rang = true;
                 mid_graph = (q != cudaSuccess);

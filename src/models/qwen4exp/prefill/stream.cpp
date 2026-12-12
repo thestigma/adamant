@@ -4,7 +4,6 @@
 #include "basalt/core/progress.hpp"
 #include "basalt/core/on_device.hpp"
 #include "basalt/kernels/cpu/expert_layout.hpp"
-#include "basalt/kernels/wait_abort.hpp"   // the step-9 v119: ev_query registry
 #include "basalt/models/qwen4exp/geometry.hpp"
 #include "basalt/models/qwen4exp/decode/native_head.hpp"
 #include "basalt/core/peer_experts.hpp"
@@ -108,7 +107,7 @@ bool Prefill::Run::Chunk::start_stream() {
                     [&] { cudaEventSynchronize(m.used[m.used_of[sl]]); },
                     [&] { return route_snapshot.recorded.load(std::memory_order_acquire); },
                     [&](int32_t layer) -> const uint32_t* {
-                        if (basalt::kernels::ev_query("prefill.route_ready", route_snapshot.ready[(size_t) layer]) != cudaSuccess) return nullptr;
+                        if (cudaEventQuery(route_snapshot.ready[(size_t) layer]) != cudaSuccess) return nullptr;
                         return route_snapshot.counts + (size_t) layer * g.n_expert;
                     });
                 const size_t bytes = (size_t) lay0.blob_bytes(en.l);

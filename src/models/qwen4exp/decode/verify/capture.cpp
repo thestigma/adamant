@@ -1,5 +1,4 @@
 #include "common.hpp"
-#include "basalt/kernels/wait_abort.hpp"   // the step-9 v121: ev_chk
 #include "basalt/core/diag.hpp"
 #include "basalt/core/load_progress.hpp"
 #include "basalt/models/qwen4exp/decode/verify.hpp"
@@ -56,7 +55,6 @@ bool Verifier::capture(int T, std::string& err) {
         stale_t = false;
         return capture(T, err);
     };
-    basalt::kernels::ev_chk("capture.begin");   // the step-9 v121: the sticky-error origin bracket
     if (cudaStreamBeginCapture(cs_, cudaStreamCaptureModeThreadLocal) != cudaSuccess) {
         err = "verify: begin capture failed";
         return false;
@@ -68,9 +66,7 @@ bool Verifier::capture(int T, std::string& err) {
     pdl_rec_ = false;
     const long pdl_n = basalt::kernels::pdl_count();
     cudaGraph_t graph = nullptr;
-    basalt::kernels::ev_chk("capture.end-pre");   // the step-9 v121
     const cudaError_t ce = cudaStreamEndCapture(cs_, &graph);
-    basalt::kernels::ev_chk("capture.end-post");  // the step-9 v121
     if (!ok) {
         if (graph) cudaGraphDestroy(graph);
         if (pdl_try) {
@@ -104,9 +100,7 @@ bool Verifier::capture(int T, std::string& err) {
         cudaGetLastError();   // a print failure must never fail the capture
     }
     const bool updated = exec_t != nullptr && stale_t;
-    basalt::kernels::ev_chk("instantiate-pre");   // the step-9 v121
     const cudaError_t ie = place_graph(exec_t, stale_t, graph, cudaGraphInstantiateFlagUseNodePriority) ? cudaSuccess : cudaGetLastError();
-    basalt::kernels::ev_chk("instantiate-post");  // the step-9 v121
     cudaGraphDestroy(graph);
     if (ie != cudaSuccess) {
         if (pdl_try) return retry_plain(cudaGetErrorString(ie));
@@ -125,13 +119,6 @@ bool Verifier::capture(int T, std::string& err) {
     return true;
 }
 
-// the step-9 v95: bumped per successful cudaGraphInstantiate; the recorder passes it as
-// the combine's gstamp tail arg (the landed :154 tail-arg class) so the kernel's
-// strip[61] witness names WHICH captured generation is replaying -- the v60 dump proved
-// the combine(33) node EXISTS in the captured graph (graph_428_node_28) yet strip[41]=33
-// never lands: a stale T=32-class exec updated/replayed for the T=33 window names it
-unsigned g_basalt_graph_stamp = 0;
-
 bool Verifier::place_graph(cudaGraphExec_t& ex, bool& stale, cudaGraph_t graph, unsigned long long flags) {
     if (ex != nullptr && stale) {
         stale = false;
@@ -143,9 +130,7 @@ bool Verifier::place_graph(cudaGraphExec_t& ex, bool& stale, cudaGraph_t graph, 
     }
     stale = false;
     if (ex != nullptr) return true;
-    const cudaError_t v95e = cudaGraphInstantiateWithFlags(&ex, graph, flags);
-    if (v95e == cudaSuccess) ++g_basalt_graph_stamp;
-    return v95e == cudaSuccess;
+    return cudaGraphInstantiateWithFlags(&ex, graph, flags) == cudaSuccess;
 }
 
 }  // namespace basalt::core

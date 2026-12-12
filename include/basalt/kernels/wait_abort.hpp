@@ -8,8 +8,6 @@
 
 #include <string>
 
-#include <cuda_runtime.h>   // the step-9 v119: cudaError_t/cudaEvent_t for the ev_query registry
-
 namespace basalt::kernels {
 
 /// who timed out (the code's bits 56..62)
@@ -38,25 +36,6 @@ std::string wait_abort_text(unsigned long long code);
 void wait_abort_release();
 /// Tests only: clear the word.
 void wait_abort_clear();
-
-// the step-9 v119 (GLM 5.3 followup1 §1.3): the event-query registry -- a debug-instrumented
-// wrapper that names the SITE, the handle VALUE and the return code on every query, so the
-// memcheck 'Program hit cudaErrorInvalidValue on cudaEventQuery' line can be matched to a
-// specific call in one run. Null handles are answered locally (never a driver call); rc != 0
-// logs EV-FAIL with the handle. Replace cudaEventQuery(e) with ev_query("site", e).
-cudaError_t ev_query(const char* site, cudaEvent_t e);
-
-/// the step-9 v121 (GLM 5.3 followup1 §1.4d): the phase checkpoint -- cudaGetLastError
-/// both REPORTS the sticky error and CLEARS it, so consecutive CHMs bracket which phase
-/// first raises it even when the raising API is inside the CUDA runtime itself (the
-/// registry's 22 wrapped sites stayed silent through 208 hits).
-void ev_chk(const char* phase);
-
-/// the step-9 v120: the RECORD half of the registry -- an invalid handle passed to
-/// cudaEventRecord DURING capture becomes a graph node, and the failure only surfaces
-/// when the instantiated graph replays the node (a query-side wrapper cannot see it);
-/// this names site + handle + rc at the record call itself.
-cudaError_t ev_record(const char* site, cudaEvent_t e, cudaStream_t s);
 
 }  // namespace basalt::kernels
 

@@ -5,7 +5,6 @@
 #include "basalt/core/load_progress.hpp"
 #include "basalt/core/peer_experts.hpp"
 #include "basalt/kernels/cpu/expert_layout.hpp"
-#include "basalt/kernels/wait_abort.hpp"   // the step-9 v119: ev_query registry
 #include "basalt/models/qwen4exp/geometry.hpp"
 #include "basalt/core/pinned.hpp"
 #include "basalt/platform/file.hpp"
@@ -452,7 +451,7 @@ void expert_hit_run(void* user, void* stream, HitPhase phase, const int32_t* ids
             cudaEventRecord((cudaEvent_t) d.hit_done, cs);
             // ONE driver entry here: if the work was waiting for the host to enter the driver, this is what lets it
             // start while the pool runs.
-            (void) basalt::kernels::ev_query("dispatch.hit_done.poke", (cudaEvent_t) d.hit_done);
+            (void) cudaEventQuery((cudaEvent_t) d.hit_done);
         }
         return;
     }
@@ -464,7 +463,7 @@ void expert_hit_run(void* user, void* stream, HitPhase phase, const int32_t* ids
     // so it is the LAST chance to observe a late start: a NOT-READY here means the work had not finished by the
     // time the pool returned, and with no poke in front of it that can only be because it began after.
     if (d.hit_done != nullptr) {
-        if (basalt::kernels::ev_query("dispatch.hit_done", (cudaEvent_t) d.hit_done) == cudaSuccess) ++d.hit_ready;
+        if (cudaEventQuery((cudaEvent_t) d.hit_done) == cudaSuccess) ++d.hit_ready;
         else ++d.hit_late;
     }
     basalt::kernels::add_inplace(d.parts_out, d.hit_out, d.parts_elems, cs);
