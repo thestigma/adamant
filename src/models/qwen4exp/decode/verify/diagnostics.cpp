@@ -165,60 +165,6 @@ std::string Verifier::dm_note() const {
             s += " " + std::to_string(rd((const uint32_t*) d->h_strip + i));
     const unsigned long long ac = basalt::kernels::wait_abort_code();
     if (ac != 0ull) s += ", abort " + basalt::kernels::wait_abort_text(ac);
-    // the step-9 GLM round-5 L1: the event matrix -- cudaEventQuery every edge event at abort
-    // time. r = ready, p = pending (recorded this window, work unfinished), - = not recorded.
-    // The word-41 method proved the stall is upstream of the combine; events are where an
-    // upstream cs_ stall parks. ev_join_ prints one letter per window layer (l - lb_).
-    {
-        auto q = [](cudaEvent_t e) -> char {
-            if (e == nullptr) return '-';
-            // the step-9 v123: the registry convicts q() itself -- the v119 EV-FAIL
-            // flood (104x 'dm_note.q rc=1', handles ~224 B apart = the ev_join_/
-            // ev_pre_/ev_post_ vectors) shows cudaEventQuery on a handle the
-            // INSTANTIATED graph references returns InvalidValue while the in-graph
-            // cudaStreamWaitEvent succeeds (v110 clears 48 rings): GLM 5.3 followup1
-            // §1.4b's baked-into-the-graph class, observed on the DIAGNOSTIC. The
-            // '-'/ambiguous letter was already the pre-v119 behavior; the registry's
-            // per-call EV-FAIL log is the new noise, so this one site keeps the raw
-            // query (the null guard above still catches never-created edges).
-            const cudaError_t r = cudaEventQuery(e);
-            if (r == cudaSuccess) { cudaGetLastError(); return 'r'; }
-            if (r == cudaErrorNotReady) { cudaGetLastError(); return 'p'; }
-            // the step-9 v123: the registry's own conviction -- the v119 EV-FAIL flood
-            // (104x 'dm_note.q rc=1', handles spaced ~224 B = the ev_join_/ev_pre_/
-            // ev_post_ vectors) proved q() queries handles the INSTANTIATED graph holds
-            // a reference to: the in-graph cudaStreamWaitEvent succeeds (v110 clears 48
-            // rings) but cudaEventQuery on a graph-referenced event is InvalidValue --
-            // GLM 5.3 followup1 §1.4b's baked-into-the-graph class, observed on the
-            // DIAGNOSTIC, not the hot path. A recorded edge that cannot be queried
-            // reports '-' (the same letter as never-recorded -- an accepted ambiguity,
-            // the L1 matrix's 'r'/'p' positives stay meaningful); this also kills the
-            // 208-hit memcheck storm that was masking the child's real artifacts.
-            cudaGetLastError();
-            return '-';
-        };
-        s += ", events:";
-        s += " fork="; s += q(ev_fork_);
-        s += " rg="; s += q(ev_rg_);
-        s += " sh2="; s += q(ev_sh2_);
-        s += " ring="; s += q(ev_ring_);
-        s += " ringJ="; s += q(ev_ring_join_);
-        s += " pleF="; s += q(ev_ple_fork_);
-        s += " pleJ="; s += q(ev_ple_join_);
-        s += " lzF="; s += q(lz_fork_);
-        s += " lzJ="; s += q(lz_join_);
-        s += " join=";
-        for (size_t i = 0; i < ev_join_.size(); ++i) s += q(ev_join_[i]);
-        // the step-9 v113 (GLM 5.3 round-6 E1): the boundary-progress grid -- one letter
-        // per pre(l)/post(l) return event ('r' completed, 'p' recorded-not-ready, '-'
-        // never recorded); the last 'r' before the first non-'r' names the stuck region
-        // to one function (the combine(33)-never-enters follow-up: which cs_ node
-        // between combine(32) and combine(33) never completed)
-        s += " pre=";
-        for (size_t i = 0; i < ev_pre_.size(); ++i) s += q(ev_pre_[i]);
-        s += " post=";
-        for (size_t i = 0; i < ev_post_.size(); ++i) s += q(ev_post_[i]);
-    }
     // the step-9 §3.2 revival: the E1 device-plan dump over a FRESH non-blocking stream -- the legacy/default
     // stream is ordered behind the wedged work (the round-1 hazard), but a private stream is not, and a
     // 64-byte D2H rides the copy engine, not the SMs the spinners occupy. 35 rings published proves the

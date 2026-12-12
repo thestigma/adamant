@@ -1,6 +1,5 @@
 #include "common.hpp"
 #include "record.hpp"
-#include "basalt/kernels/wait_abort.hpp"   // the step-9 v120: ev_record registry
 #include "expert_plan.hpp"
 #include "basalt/models/qwen4exp/decode/verify.hpp"
 #include "basalt/models/qwen4exp/decode/native_head.hpp"
@@ -24,9 +23,6 @@
 #include <exception>
 #include <string>
 
-// the step-9 v95b: the counter lives in basalt::core (capture.cpp's namespace)
-namespace basalt::core { extern unsigned g_basalt_graph_stamp; }
-
 namespace basalt::core {
 using namespace verify_detail;
 
@@ -34,8 +30,6 @@ using namespace verify_detail;
 bool Verifier::WindowRecorder::post(int64_t l) {
     using namespace basalt::kernels;
     if (g.dense()) {
-        // the step-9 v113 (GLM E1): post(l)'s boundary stamp (dense early-return arm)
-        if (v_.ev_post_.size() > (size_t) (l - v_.lb_)) basalt::kernels::ev_record("post-boundary", v_.ev_post_[(size_t) (l - v_.lb_)], cs);
         return layer_tail(l);   // the feed-forward ran in `pre`
     }
     const int n = T;
@@ -121,7 +115,6 @@ bool Verifier::WindowRecorder::post(int64_t l) {
             // lz_fork_ edge (the 09:15 pre-cut :104 shape) with the live :216 skip --
             // the v46 x live-guard cross was never smoked; v56 mapped cseen + v60
             // dumps + v62/v63 priority/PDL exonerations all stay
-            basalt::kernels::ev_record("lz_fork_", v_.lz_fork_, cs);
             cudaStreamWaitEvent(v_.lz_s_, v_.lz_fork_, 0);
             // the step-9 v108: the DIAGNOSTIC pre-raise -- the host writes the ring's mark
             // into cseen (the v99b Portable page) BEFORE the lazy commit's launch, so
@@ -280,14 +273,6 @@ bool Verifier::WindowRecorder::post(int64_t l) {
         // window while :216 keeps lz_join_ joined for EndCapture
         if (ring_fork) cudaStreamWaitEvent(cs, v_.ev_ring_join_, 0);   // v92: pre-cut
     }
-    // the step-9 v117 (GLM 5.3 followup1 §2): the co-occurrence telemetry -- ring_fork
-    // (pk_ring && !glue_on) and lz_forked (lazy && l+1<le_ && lazy(l+1)) must co-occur
-    // for the :266-skipped race to be LIVE; without this line a green/black v111 is
-    // uninformative (glue shape => race dormant). One raw log per forking layer.
-    if (dm && ring_fork)
-        basalt::log::raw("v117 l=%lld glue=%d ring_fork=%d lz_next=%d lz_forked=%d",
-                         (long long) l, (int) glue_on, (int) ring_fork,
-                         (int) lz_next, (int) lz_forked);
     // the step-9 v111 (GLM 5.3 round-6 §3/§6.1): the ev_ring_join_ wait sits INSIDE the
     // :250 'if (!lz_forked && ...)' block, so on FORKING layers (lz_forked set at :148)
     // BOTH the :252 ev_join_ and the :266 ev_ring_join_ waits are skipped -- dropping the
@@ -321,7 +306,7 @@ bool Verifier::WindowRecorder::post(int64_t l) {
             dec_moe_combine(v_.parts_, v_.dm_->m_rows, v_.m_ymiss_, v_.dm_->plan, v_.w_, v_.shared_, v_.bo_, N, K, n, nullptr, nullptr,
                             ring, cs, !v_.dm_->tags, tag_done, v_.dm_->tags ? v_.m_flag_ : nullptr, v_.dm_->cseen,
                             sh_read ? v_.sh_g_ : nullptr, (uint32_t*) v_.dm_->m_strip, v_.dm_->h_ring + (ring - 1),
-                            v_.dm_->landed, g_basalt_graph_stamp,
+                            v_.dm_->landed, 0,   // gstamp: the v95 witness counter is gone (drift-audit #11 pass)
                             v_.dm_->tags ? (uint32_t*) v_.dm_->landed_pin : nullptr);   // v98: the Portable page (slot 0)
         } catch (const std::exception& e) { err = "verify combine: " + std::string(e.what()); return false; }
     } else if (n == 1 && l + 1 < v_.le_ && !cvec().covers(l) && dec_hc && K <= 16) {
@@ -386,8 +371,6 @@ bool Verifier::WindowRecorder::dense_ffn(int64_t l, const LayerView& v) {
         return false;
     }
     stamp(l, 18);
-    // the step-9 v113 (GLM E1): post(l)'s boundary stamp (the main return)
-    if (v_.ev_post_.size() > (size_t) (l - v_.lb_)) basalt::kernels::ev_record("post-boundary", v_.ev_post_[(size_t) (l - v_.lb_)], cs);
     return true;
 }
 
