@@ -85,6 +85,8 @@ bool Verifier::capture(int T, std::string& err) {
         return false;
     }
     if (ce != cudaSuccess) {
+        basalt::log::raw("CAP-DEBUG T=%d pdl=%d ce=%d (%s) rerr_empty=%d", T, (int) pdl_try, (int) ce,
+                         cudaGetErrorString(ce), (int) rerr.empty());   // TEMPORARY discriminator (drift-audit follow-up; remove with the m_strip pass)
         if (pdl_try) return retry_plain(cudaGetErrorString(ce));
         err = std::string("verify: end capture: ") + cudaGetErrorString(ce);
         return false;
