@@ -123,11 +123,6 @@ void iq4nl_dequant_row(const uint8_t* row, float* out160, int hd = PLE_HEAD_DIM)
 /// in float; `bias160` is the row's head's 160 values (`per_layer_token_embd.head_bias`), or null for none.
 void exl3_ring_dequant_row(const uint8_t* row, int k, const float* bias160, float* out160, int hd = PLE_HEAD_DIM);
 
-/// One 320-byte BF16 row -> 160 floats.  bf16 is the top half of an f32, so widening is exact for every value,
-/// normal or not: no codebook, no scale, no rounding to get wrong.  Each pair of bytes is assembled little-endian
-/// rather than reinterpreted, so the host's own byte order does not enter it.
-void bf16_dequant_row(const uint8_t* row, float* out160);
-
 /// How the table's rows are read. `Direct` is the default: 4 KiB reads from the SSD (platform::DirectFile),
 /// so the table never occupies the process's memory. `Mmap` is the earlier memory-mapped path, kept as the
 /// A/B arm; it returns the same bytes.

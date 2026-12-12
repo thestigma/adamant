@@ -124,13 +124,6 @@ void iq4nl_dequant_row(const uint8_t* row, float* out160, int hd) {
     }
 }
 
-void bf16_dequant_row(const uint8_t* row, float* out160) {
-    for (int j = 0; j < PLE_HEAD_DIM; ++j) {
-        const uint16_t bits = (uint16_t) ((uint16_t) row[2 * j] | ((uint16_t) row[2 * j + 1] << 8));
-        out160[j] = f32_from_bf16(bits);
-    }
-}
-
 namespace {
 // The mul1 codebook by byte sum (0 .. 1020), the one the CPU EXL3 kernels use.
 struct Mul1BySum {

@@ -70,9 +70,7 @@ from serve.engine.progress import narrate_start, server_line, start_errors, star
 
 # A running request whose engine prints nothing for this long is out of step: the engine is ended and the request
 # fails. ProcessEngine.silence_s overrides it (0: wait forever).
-# 1800 (was 300): under compute-sanitizer the first read of the 58 GiB pack took 295 s (memcheck instrumentation
-# on every kernel launch), tripping the 300 s heartbeat watch before memcheck could print its first fault.
-ENGINE_SILENCE_S = 1800.0
+ENGINE_SILENCE_S = 300.0
 # While a prompt is read the allowance grows: before the first PP line by the chunk's tokens at PP_FLOOR_TOK_S,
 # afterwards a chunk may take PP_SLACK x the previous one's time.
 PP_CHUNK_MAX = 32768
