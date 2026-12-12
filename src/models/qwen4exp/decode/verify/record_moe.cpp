@@ -145,7 +145,7 @@ bool Verifier::WindowRecorder::post(int64_t l) {
                             // removal of the fragile cross-stream dependency class
                             nullptr, ring, v_.lz_s_, v_.fin_blocks_, &pf,
                             (uint32_t*) v_.dm_->m_strip);
-            basalt::kernels::ev_record("lz_join_", v_.lz_join_, v_.lz_s_);
+            cudaEventRecord(v_.lz_join_, v_.lz_s_);
             lz_open = true;
             lz_forked = true;   // the step-9 v2 shape (bisected: v4's fork-below-:189 fixes the
                                  // 48-ring wedge but deterministically crashes mtp prefill at
