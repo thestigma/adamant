@@ -466,7 +466,6 @@ bool hc8_gr_read_multi(const FusedGrArgs* a, int n_tok, int64_t n_embd, int64_t 
             pb.poolProps.location.id = 0;
             const cudaError_t e2 = e1 == cudaSuccess ? cudaGraphAddMemAllocNode(nullptr, sc, nullptr, 0, &pb) : e1;
             nd = (unsigned int*) pb.dptr;
-            const cudaError_t e4 = CUDA_SUCCESS;   // no s2 capture in this shape
             const cudaError_t ew = e2 == cudaSuccess ? cudaEventRecord(j2, s2) : e2;         // join on the side stream
             const cudaError_t et = ew == cudaSuccess ? cudaStreamWaitEvent(st, j2, 0) : ew;  // outer order waits for the allocs
             const cudaError_t e3 = et == cudaSuccess ? cudaMemsetAsync(nd, 0, cbytes, st) : cudaErrorInvalidValue;
@@ -479,13 +478,14 @@ bool hc8_gr_read_multi(const FusedGrArgs* a, int n_tok, int64_t n_embd, int64_t 
                 || ew != cudaSuccess || et != cudaSuccess || e3 != cudaSuccess) {
                 size_t free_b = 0, total_b = 0;
                 (void) cudaMemGetInfo(&free_b, &total_b);
-                basalt::log::error("basalt", "hc8_gr_read: the partial scratch allocation failed (capture path: stream %s, ev %s/%s, fork %s, begin %s, alloc %s/%s, end %s, rec %s, wait %s, memset %s; "
+                basalt::log::error("basalt", "hc8_gr_read: the partial scratch allocation failed (capture path: stream %s, graph %s, ev %s/%s, fork %s, alloc %s/%s, rec %s, wait %s, memset %s; "
                                              "%zu bytes requested, %zu MiB free of %zu MiB)",
-                             cudaGetErrorString(ec), cudaGetErrorString(ee), cudaGetErrorString(ej),
-                             cudaGetErrorString(ef), cudaGetErrorString(eb),
+                             cudaGetErrorString(ec), cudaGetErrorString(eg),
+                             cudaGetErrorString(ee), cudaGetErrorString(ej),
+                             cudaGetErrorString(ef),
                              cudaGetErrorString(e1), cudaGetErrorString(e2),
-                             cudaGetErrorString(e4), cudaGetErrorString(ew),
-                             cudaGetErrorString(et), cudaGetErrorString(e3),
+                             cudaGetErrorString(ew), cudaGetErrorString(et),
+                             cudaGetErrorString(e3),
                              bytes, free_b >> 20, total_b >> 20);
                 std::exit(1);
             }
