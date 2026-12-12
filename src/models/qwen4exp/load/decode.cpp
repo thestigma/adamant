@@ -114,6 +114,7 @@ int decode(Context& context) {
             if (pending.empty()) return;
             if (wait) cudaEventSynchronize(adapt_ev);
             else if (cudaEventQuery(adapt_ev) != cudaSuccess) {
+                (void) cudaGetLastError();
                 return;
             }
             adapt_ev_live = false;

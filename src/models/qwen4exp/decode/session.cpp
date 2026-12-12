@@ -901,11 +901,12 @@ bool session_loop(const ModelGeometry& g, int64_t pos, int32_t pos_base, Session
                 rang = true;
                 mid_graph = (q != cudaSuccess);
             }
-            if (q == cudaSuccess) break;                 // the graph has ended
+            if (q == cudaSuccess) { (void) cudaGetLastError(); break; }   // the step-9's ev_query raised NotReady into the last-error slot; the old ev_chk brackets absorbed it -- keep the slot clean (DRIFT-AUDIT-2026-12-12)
             if (q != cudaErrorNotReady) {
                 err = "session_loop: query at layer " + std::to_string(l) + ": " + cudaGetErrorString(q);
                 return false;
             }
+            (void) cudaGetLastError();   // absorb the query's NotReady before the next driver entry
             if (rang) break;                             // rung, and the graph is still running: the overlap
             basalt::platform::cpu_relax();
         }

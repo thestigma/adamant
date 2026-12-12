@@ -452,6 +452,7 @@ void expert_hit_run(void* user, void* stream, HitPhase phase, const int32_t* ids
             // ONE driver entry here: if the work was waiting for the host to enter the driver, this is what lets it
             // start while the pool runs.
             (void) cudaEventQuery((cudaEvent_t) d.hit_done);
+            (void) cudaGetLastError();   // a query's NotReady enters the last-error slot (the old ev_chk brackets absorbed it; DRIFT-AUDIT-2026-12-12)
         }
         return;
     }
@@ -465,6 +466,7 @@ void expert_hit_run(void* user, void* stream, HitPhase phase, const int32_t* ids
     if (d.hit_done != nullptr) {
         if (cudaEventQuery((cudaEvent_t) d.hit_done) == cudaSuccess) ++d.hit_ready;
         else ++d.hit_late;
+        (void) cudaGetLastError();   // absorb the query's NotReady before the next driver entry (DRIFT-AUDIT-2026-12-12)
     }
     basalt::kernels::add_inplace(d.parts_out, d.hit_out, d.parts_elems, cs);
 }

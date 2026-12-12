@@ -473,6 +473,7 @@ bool Verifier::run_end(int32_t* out, std::string& err) {
     // the window does not retire the commit: whoever reads the session from the host or another stream calls wait_commit(),
     // and a finished event is noticed here at no cost
     if (commit_pending_ && cudaEventQuery(commit_done_) == cudaSuccess) commit_pending_ = false;
+    if (commit_pending_) (void) cudaGetLastError();   // absorb the query's NotReady: the old ev_chk brackets cleared the slot every capture phase (DRIFT-AUDIT-2026-12-12)
     progress_at("verify window: waiting for the expert copies", (int64_t) T);
     gm.mark(0);
     if (prof_on_) collect_profile();   // the window's GPU stage stamps

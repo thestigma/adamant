@@ -148,12 +148,12 @@ void QfnEngine::apply_pending(bool wait, bool exchanges) {
     if (pending.empty()) return;
     if (wait) {
         if (!sync_event(adapt_ev, "adaptive tier sync")) return;
-    } else if (cudaEventQuery(adapt_ev) != cudaSuccess) return;
+    } else if (cudaEventQuery(adapt_ev) != cudaSuccess) { (void) cudaGetLastError(); return; }
     for (auto& st : stages)
         if (st->adapt_live) {
             if (wait) {
                 if (!sync_event(st->adapt_ev, "adaptive stage sync")) return;
-            } else if (cudaEventQuery(st->adapt_ev) != cudaSuccess) return;
+            } else if (cudaEventQuery(st->adapt_ev) != cudaSuccess) { (void) cudaGetLastError(); return; }
         }
     for (auto& st : stages) st->adapt_live = false;
     if (exchanges) src.commit_exchanges();   // the resident RAM mode: the evicted experts take their places in RAM
