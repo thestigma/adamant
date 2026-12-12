@@ -532,7 +532,7 @@ int main(int argc, char** argv) {
             nw.q8_1 = dxqs;
             cudaEventRecord(evf, s);
             cudaStreamWaitEvent(s2, evf, 0);
-            K::shared_expert_multi_rows(T, nw, nullptr, dga, dupb, dnew, N, FF, s, s2, evj);
+            K::shared_expert_multi_rows(T, nw, dga, dupb, dnew, N, FF, s, s2, evj);
             if (cudaStreamSynchronize(s) != cudaSuccess) {
                 std::printf("shared expert failed: %s\n", cudaGetErrorString(cudaGetLastError()));
                 return 1;
