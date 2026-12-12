@@ -139,17 +139,20 @@ __device__ void hc8_down(const Hc8Gr& p, int c, int grp) {
     namespace cg = cooperative_groups;
     constexpr int NW = DOWN_THREADS / 32;
     __shared__ float red[NW][DOWN_ROWS + 1][TT];   // the rows' dot products, then the sum of squares
-    // the step-9 v139b (GLM round-9 §7.1 + Qwen §7, RESOLVED against upstream v0.7.1 blob 3d3e8a2c):
-    // upstream read the peers through cl.map_shared_rank(&part[0][0], cc) (:180) -- CTA cc's OWN
-    // [DOWN_ROWS+1][TT] shared slice; the global rebase (ba5b855d, step-4) must therefore lay the row
-    // out as [stream c][r][t]: stride MAX_HC*(DOWN_ROWS+1)*TT = 160 floats/row (729*160*4B == the
-    // measured 116,640) + slot c*(DOWN_ROWS+1)*TT = c*40. The reader's cc*(MAX_HC+1)*TT == cc*40 was
-    // ALWAYS right; the writer's shared-era '+ c*TT' (8d94cb65) made streams 1..3 read slot
-    // floor(cc/5)+... territory -- a silent WRONG-VALUES bug on every hc8 lane with hc>=2 (the
-    // 03:26 ctest RC=0 predates this fix and evidently pinned hc=1 or missed the writer side --
-    // re-run hc8_parity on v139b as the gate). The :218 tail store
-    // needs (kWantMax-1)*160 + 3*40 + 8 = 185,752 < kPartBytes = 185,760 -- exactly in bounds.
-    float* const part = p.part + ((size_t) (p.t_base / TT) * gridDim.y + grp) * (MAX_HC * (DOWN_ROWS + 1) * TT) + c * ((DOWN_ROWS + 1) * TT);
+    // the step-9 v140 (Qwen round-9 §7 prescription + GLM §7.1, RESOLVED against upstream v0.7.1 blob
+    // 3d3e8a2c -- my v139b '160/row' line was WRONG: 729*160*4 = 466,560 != the measured 116,640; the
+    // original 40-floats/row formula (729*40*4 == 116,640 EXACTLY) is the allocation ground truth, and
+    // kPartBytes = kWantMax*(MAX_HC+1)*TILE*4 = 185,760 agrees). Upstream read peers via
+    // cl.map_shared_rank(&part[0][0], cc) (:180) = CTA cc's OWN [DOWN_ROWS+1][TT] slice; the step-4
+    // global move (ba5b855d) needed [tile][grp][stream cc][r][t] = row*(MAX_HC+1)*TT + cc*(DOWN_ROWS+1)*TT
+    // -- the READER (:270) always had it right; the writer kept the shared-era '+ c*TT' (a silent
+    // WRONG-VALUES bug for hc>=2) AND both sites omitted blockIdx.z (upstream's t0 = t_base + z*TT at
+    // :165 proves each z tile owns its slot row: full>=2 aliased one row across tiles; a remainder
+    // launch at n_tok=17 computes row 1376 > 1161 = OOB -- unreachable by hc8_parity's '1..8 tokens'
+    // header coverage). ONE tile expression at all three sites (writer/counter/reader); worst-case tail:
+    // 1160*40 + 3*40 + 8 = 46,440 floats = 185,760 B == kPartBytes EXACTLY -- zero slack, exactly sized.
+    const int tile = p.t_base / TILE + (int) blockIdx.z;
+    float* const part = p.part + (size_t) (tile * (int) gridDim.y + grp) * ((MAX_HC + 1) * TT) + c * ((DOWN_ROWS + 1) * TT);
     // part[0 .. DOWN_ROWS * TT - 1] this CTA's rows' dot products, part[DOWN_ROWS * TT + t] its stream's sum of
     // squares; the peers read the same layout through p.part (the cluster's shared memory, in global).
     const int D = p.n * p.hc, nrows = p.lr + p.ninj, ns = p.n / 4;
@@ -228,7 +231,7 @@ __device__ void hc8_down(const Hc8Gr& p, int c, int grp) {
     // the cluster's sync becomes the row's arrival counter: every CTA of the grid's row (z, grp) has published its
     // part[] slice (the __threadfence orders the stores); the spin sees the peers' writes (__ldcg bypasses L1).
     // The counter is monotonic (no reset pass): this launch's row waits for the next multiple of gridDim.x.
-    const int row = p.t_base / TT * (int) gridDim.y + grp;
+    const int row = tile * (int) gridDim.y + grp;
     __syncthreads();
     if (threadIdx.x == 0) {
         // the ceiling is this CTA's own arrival epoch: the last counter value still below gridDim.x, rounded up.
@@ -260,7 +263,7 @@ __device__ void hc8_down(const Hc8Gr& p, int c, int grp) {
         const int r = i / TT, t = i % TT, k = grp * DOWN_ROWS + r;
         if (r % MAX_HC != c || k >= nrows) continue;
         float v = 0.0f;
-        const float* rp = p.part + ((size_t) (p.t_base / TT) * gridDim.y + grp) * ((MAX_HC + 1) * TT);
+        const float* rp = p.part + (size_t) (tile * (int) gridDim.y + grp) * ((MAX_HC + 1) * TT);
         for (int cc = 0; cc < p.hc; ++cc)
             v = fmaf(rsqrtf(rp[cc * (MAX_HC + 1) * TT + DOWN_ROWS * TT + t] / (float) p.n + p.eps),
                      rp[cc * (MAX_HC + 1) * TT + r * TT + t], v);
