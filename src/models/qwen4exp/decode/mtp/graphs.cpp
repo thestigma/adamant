@@ -17,30 +17,6 @@ bool finish_capture(cudaStream_t cs, bool ok, cudaGraphExec_t& exec, const char*
         err = std::string("mtp: ") + what + " capture: " + cudaGetErrorString(ce);
         return false;
     }
-    // the step-9 v125 (GLM 5.3 round-8 §Q2 'port the dump first' + Qwen4Max answer-2 §6a):
-    // env-gated verbose dot + the kernel-node walk -- p.func/grid are the deterministic
-    // bridge from a memcheck '========= Invalid' record (kernel name + grid dims) back to
-    // the captured node and its line in record_forward. MUST precede cudaGraphDestroy.
-    if (const char* dir = getenv("BASALT_GRAPH_DUMP_DIR")) {
-        char dpath[512];
-        snprintf(dpath, sizeof dpath, "%s/mtp-%s.dot", dir, what);
-        cudaGraphDebugDotPrint(graph, dpath, cudaGraphDebugDotFlagsVerbose);
-        cudaGetLastError();   // a print failure must never fail the capture
-        size_t n = 0;
-        if (cudaGraphGetNodes(graph, nullptr, &n) == cudaSuccess) {
-            std::vector<cudaGraphNode_t> nd(n);
-            if (cudaGraphGetNodes(graph, nd.data(), &n) == cudaSuccess)
-                for (size_t i = 0; i < n; ++i) {
-                    cudaKernelNodeParams kp{};
-                    if (cudaGraphKernelNodeGetParams(nd[i], &kp) == cudaSuccess && kp.func)
-                        basalt::log::raw("mtp graph %s node %zu func=%p grid=%ux%ux%u block=%ux%ux%u",
-                                         what, i, (void*) kp.func,
-                                         (unsigned) kp.gridDim.x, (unsigned) kp.gridDim.y, (unsigned) kp.gridDim.z,
-                                         (unsigned) kp.blockDim.x, (unsigned) kp.blockDim.y, (unsigned) kp.blockDim.z);
-                }
-        }
-        cudaGetLastError();
-    }
     cudaGraphDestroy(graph);
     // an explicit upload: the first launch's implicit one blocked behind a device-side spin (src/core/verify/)
     cudaGraphUpload(exec, cs);

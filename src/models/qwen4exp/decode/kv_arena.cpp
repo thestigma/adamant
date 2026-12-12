@@ -1,6 +1,5 @@
 // src/models/qwen4exp/decode/kv_arena.cpp - the elastic KV pools.  Read the header first.
 #include "basalt/core/device_copy.hpp"
-#include "basalt/log.hpp"   // the step-9 v125c: ::basalt::log::raw for the mapping journal (the include-miss class, 4th occurrence)
 #include "basalt/models/qwen4exp/decode/kv_arena.hpp"
 #include "basalt/core/vmm.hpp"
 
@@ -113,15 +112,6 @@ bool KvArena::map(int64_t cells, std::string& err) {
                 return false;
             }
             a.extents.push_back({at, end - at, h});
-            // the step-9 v125 (GLM 5.3 round-8 §Q3.3): the mapping journal -- the memcheck
-            // record's faulting Address classifies itself against these lines: inside
-            // [base+off, base+off+bytes) = mapped (extent/index bug); inside a gap
-            // between extents = decommitted/not-yet-mapped (the elastic-unbacked class);
-            // outside every base..reserved range = baked garbage.
-            ::basalt::log::raw("KV-MAP array=%zu base=%p off=%llu bytes=%llu handle=%llu mapped_to=%llu",
-                             (size_t) (&a - arrays_.data()), (void*) a.base,
-                             (unsigned long long) at, (unsigned long long) (end - at),
-                             (unsigned long long) h, (unsigned long long) a.mapped());
             const uint64_t have = at < a.contents.size() ? std::min<uint64_t>(end - at, a.contents.size() - at) : 0;
             if (cudaMemset(a.base + at, 0, (size_t) (end - at)) != cudaSuccess ||
                 (have > 0 && basalt::core::device_copy(a.base + at, a.contents.data() + at, (size_t) have, cudaMemcpyHostToDevice) != cudaSuccess)) {
@@ -155,10 +145,6 @@ bool KvArena::unmap(int64_t cells, std::string& err) {
                 synced = true;
             }
             const Extent x = a.extents.back();
-            ::basalt::log::raw("KV-UNMAP array=%zu base=%p off=%llu bytes=%llu handle=%llu",
-                             (size_t) (&a - arrays_.data()), (void*) a.base,
-                             (unsigned long long) x.off, (unsigned long long) x.bytes,
-                             (unsigned long long) x.handle);   // the step-9 v125 journal
             if (!vmm::unmap(a.base + x.off, x.bytes, x.handle)) {
                 recount();
                 err = "the driver refused to release a KV pool mapping";

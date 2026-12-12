@@ -89,16 +89,6 @@ bool Verifier::capture(int T, std::string& err) {
         err = std::string("verify: end capture: ") + cudaGetErrorString(ce);
         return false;
     }
-    // the step-9 v60: the §6 graph dump RE-ADDED (the v42 checkout cde4be10 dropped it; the
-    // 07:52 run proved it capture-safe when env-gated) -- the v15-era .dot files are stale
-    // for the v56 (mapped cseen) + v58 (sh_hi_ chain) + v59 (Ex witnesses) tree
-    static const char* const s_dump_dir = getenv("BASALT_GRAPH_DUMP_DIR");   // local static
-    if (s_dump_dir != nullptr) {
-        char dpath[512];
-        snprintf(dpath, sizeof dpath, "%s/verify-T%d.dot", s_dump_dir, T);
-        cudaGraphDebugDotPrint(graph, dpath, cudaGraphDebugDotFlagsVerbose);
-        cudaGetLastError();   // a print failure must never fail the capture
-    }
     const bool updated = exec_t != nullptr && stale_t;
     const cudaError_t ie = place_graph(exec_t, stale_t, graph, cudaGraphInstantiateFlagUseNodePriority) ? cudaSuccess : cudaGetLastError();
     cudaGraphDestroy(graph);
