@@ -83,3 +83,8 @@ document the invariants that must survive.
    fixup-3), then the battery vs `rebase-run/battery-*/results.jsonl`.
 3. Audit unwrap batches 1:1: every `-wrapper_call` needs its `+raw_call` line —
    a deleted RECORD is compile-silent but capture-FATAL (the 12-12 lesson).
+4. After removing a parameter, grep ONLY names the symbol: call sites that passed the
+   strip arg as a bare `nullptr` (`f(x, nullptr, y)` before, `f(x, y)` after) are
+   invisible to a `strip`-string sweep — the residual sweep must ALSO grep the call
+   pattern with `nullptr` in the removed slot, or lean on the build gate (the 12-12
+   #11 fixup `a37ecc2a`: 3 such sites in `layer.cpp`/`dec_moe_host.cuh` macros).
