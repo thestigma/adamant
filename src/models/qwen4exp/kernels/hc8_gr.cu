@@ -407,13 +407,25 @@ bool hc8_gr_read_multi(const FusedGrArgs* a, int n_tok, int64_t n_embd, int64_t 
         if (cap != cudaStreamCaptureStatusNone) {
             // the first gr_read landed inside a window capture (the rebase's graph-capture order): a plain
             // cudaMalloc/memset is illegal mid-capture (cudaErrorStreamCaptureUnsupported, the exact
-            // 'operation not permitted when stream is capturing' this lane died with). The async pool forms
-            // graph-owned nodes; the counters' zero-init is a capture-legal memsetAsync node in stream order.
-            // The scratch lives for the process (the graph's alloc node has no free node); the static cache
-            // keeps the pre-capture path's single-allocation contract for every later launch.
+            // 'operation not permitted when stream is capturing' this lane died with).
+            // the step-9 v136b (the core.15668 verdict, hc8_gr.cu:188 inlined from :232): a cudaMallocAsync
+            // made DURING a stream capture is an OWNED node of the captured graph -- cudaGraphExecDestroy
+            // frees it. The verify lane was immune (place_graph re-captures every generation and always
+            // holds a live pointer), but mtp's prefill_dev_exec_[T] is captured ONCE while the window
+            // graphs are alive: its baked p.part/p.done died with the first window-graph exec rebuild ->
+            // the first atomicAdd(&p.done[row]) in hc8_down_kernel faulted ('mtp prefill: an illegal
+            // memory access'; 'Device Unknown Exception' (30) = the free-node use-after-free class).
+            // The 13.0.2-retention fix: the docs' publish rule -- 'when memory is allocated on a legacy
+            // stream, the allocation cannot become part of a captured graph'. The DEFAULT stream is NOT
+            // capturing (capture is per-stream: the branch was entered because st IS capturing), so the
+            // allocs are immediately-published pool allocations, immune to every cudaGraphExecDestroy, and
+            // the counters' zero-init stays a capture-legal memsetAsync node on the capturing stream.
+            // (cudaMallocAsyncRetain / cudaMemPoolSetRetain are 13.1+ -- absent from the 13.0.2 headers,
+            // verified twice; the legacy-stream route is the 13.0.2-supported equivalent.) The static
+            // cache keeps the single-allocation contract; the reallocation path's cudaFree (:429) owns it.
             float* np = nullptr; unsigned int* nd = nullptr;
-            const cudaError_t e1 = cudaMallocAsync((void**) &np, bytes, st);
-            const cudaError_t e2 = e1 == cudaSuccess ? cudaMallocAsync((void**) &nd, cbytes, st) : e1;
+            const cudaError_t e1 = cudaMallocAsync((void**) &np, bytes, cudaStreamDefault);
+            const cudaError_t e2 = e1 == cudaSuccess ? cudaMallocAsync((void**) &nd, cbytes, cudaStreamDefault) : e1;
             const cudaError_t e3 = e2 == cudaSuccess ? cudaMemsetAsync(nd, 0, cbytes, st) : e2;
             if (e1 != cudaSuccess || e2 != cudaSuccess || e3 != cudaSuccess) {
                 size_t free_b = 0, total_b = 0;
