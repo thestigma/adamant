@@ -515,23 +515,17 @@ void Verifier::set_plan_slot() {
 
 // Flag B only rises.
 void Verifier::raise_flag(uint32_t* flag, uint32_t value) {
-    // the step-9 root cause of the layer-33 'kind 32' wedge: the old CAS loop entered with `cur` loaded
-    // BEFORE the pool's row writes and kept hitting its own cached line -- Windows x86 leaves the store
-    // pending in the store buffer until a later site fences, so the GPU's poll of h_flag_ read the
-    // previous layer's value forever (the first layer with CPU entries; every sibling raise --
-    // :245/:327/:350/:387/publish_plan -- fences between the load and the store, and never wedged).
-    // Same idiom as publish_plan now: fresh load, store_fence, single volatile store (monotonic: only
-    // ever raises).
-    // The step-9 Qwen4Max fix: a plain load-compare-store can REWRITE a smaller value after
-    // release_gpu_waits' concurrent UINT32_MAX store (the load raced ahead of it) -- un-releasing a
-    // wait and reproducing 'the GPU did not finish'. The CAS loop cannot: lock cmpxchg is a full
-    // barrier and fails against the watchdog's MAX, so it never lowers the word. (The old 'stale
-    // cached line' diagnosis was wrong -- raise_flag is not even in this lane's live path: the
-    // combine polls m_flag_ = h_flag_, raised by *flag = want in serve_poll.)
-    uint32_t cur = *(const volatile uint32_t*) flag;
-    while (cur < value && !std::atomic_ref<uint32_t>(*(uint32_t*) flag).compare_exchange_strong(cur, value,
-            std::memory_order_relaxed, std::memory_order_relaxed)) { /* cur re-read by the CAS */ }
-    basalt::platform::store_fence();
+    // Upstream v0.7.1 shape (DEVIATIONS row 46, reverted 2026-12-12). The step-9 rewrite added a
+    // volatile initial load, relaxed CAS tags and a trailing store_fence on top of the 'stale cached
+    // line' diagnosis -- which the hunt itself later recorded as WRONG: raise_flag is not in the
+    // solo lane's live path (the combine polls m_flag_ = h_flag_, raised by *flag = want in
+    // serve_poll). The Qwen4Max argument for the loop over a plain load-compare-store still holds
+    // and is upstream's: lock cmpxchg is a full barrier on x86 whatever the memory-order tags say,
+    // so the CAS fails against release_gpu_waits' concurrent UINT32_MAX store and can never lower
+    // the word. Same reasoning as publish_plan's volatile store, minus the dead-lane annotations.
+    std::atomic_ref<uint32_t> f(*flag);
+    uint32_t cur = f.load();
+    while (cur < value && !f.compare_exchange_strong(cur, value)) {}
 }
 
 // The PCIe groups are planned: raise flag B for the layer (the graph waits for it before staging them).
