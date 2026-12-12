@@ -400,7 +400,7 @@ static bool dense_ffn_token(const WeightTable& tables, const ModelGeometry& g, i
     nsw.q8_1 = b.dense_q8_1;
     try {
         native_quantize_q8_1(x, b.dense_q8_1, (int) g.n_embd, 1, stream);
-        shared_expert_multi_rows(1, nsw, nullptr, b.dense_gate, b.dense_up, out, g.n_embd, g.n_ff, stream);
+        shared_expert_multi_rows(1, nsw, b.dense_gate, b.dense_up, out, g.n_embd, g.n_ff, stream);
     } catch (const std::exception& e) {
         err = v.name("dense_ffn") + ": " + e.what();
         return false;
