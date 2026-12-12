@@ -14,7 +14,6 @@
 #include <cooperative_groups.h>
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
-#include <cuda.h>   // the step-9 v137c: cuStreamBeginCapture/cuGraphAddMemAllocNode (driver API)
 
 #include <cstdio>
 #include <cstdlib>
@@ -438,9 +437,6 @@ bool hc8_gr_read_multi(const FusedGrArgs* a, int n_tok, int64_t n_embd, int64_t 
     p.apply = a[0].apply; p.eps = a[0].eps; p.abort = a[0].abort;
     cudaStream_t st = (cudaStream_t) stream;
     const unsigned rows = (unsigned) ((p.lr + p.ninj + DOWN_ROWS - 1) / DOWN_ROWS);
-    const unsigned zmax = (unsigned) (MT / TILE);
-    const unsigned want_rows = (zmax + 1) * rows;
-    (void) want_rows;   // the v139 growth branch is DEAD: want_rows <= kWantMax for every legal geometry
     int dev = 0; (void) cudaGetDevice(&dev);
     Scratch& s = (dev >= 0 && dev < 16) ? g_scratch[dev] : g_scratch[0];
     if (s.part == nullptr) {
@@ -465,17 +461,6 @@ bool hc8_gr_read_multi(const FusedGrArgs* a, int n_tok, int64_t n_embd, int64_t 
         }
     }
     p.part = s.part; p.done = s.done;
-    // the round-9 §6 discriminator (kept permanent): name the pointer class at the launch site --
-    // attrs rc != success or type != cudaMemoryTypeDevice means the pointer died BEFORE the launch,
-    // excluding any in-graph race; done == g_scratch[dev].done proves the static (reserved) path.
-    {
-        cudaPointerAttributes a{};
-        const cudaError_t pe = cudaPointerGetAttributes(&a, p.done);
-        basalt::log::raw("hc8 dev=%d n_tok=%d rows=%u cap=%d part=%p done=%p attrs rc=%d (%s) type=%d adev=%d",
-                         dev, n_tok, rows, (int) cudaStreamCaptureStatusNone, (void*) p.part, (void*) p.done,
-                         (int) pe, cudaGetErrorString(pe), (int) a.type, a.device);
-        cudaGetLastError();
-    }
     const unsigned cols = (unsigned) ((n_embd + UP_THREADS / 32 - 1) / (UP_THREADS / 32));
     // whole tiles of 8 tokens side by side in one launch pair, then the rest: every token's values are the same
     // operations whatever its tile or the window's width
