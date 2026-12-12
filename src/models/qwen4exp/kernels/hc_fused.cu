@@ -8,6 +8,7 @@
 #include "basalt/core/diag.hpp"
 #include "basalt/cuda_target.hpp"
 #include "basalt/models/qwen4exp/kernels/hc_fused.hpp"
+#include "basalt/models/qwen4exp/kernels/fused_gr.hpp"   // v139: hc8_gr_reserve()
 #include "basalt/models/qwen4exp/kernels/hc_fp8_mix.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/kernels/pdl.hpp"
@@ -1899,7 +1900,7 @@ bool hc_fused_supported_a3b();
 void hc_fused_set_debug_a3b(unsigned long long* dbg);
 // both widths' builds set up together: the first read may run inside a graph capture
 bool hc_fused_supported() { return dev_info().ok && hc_fused_supported_a3b(); }
-void hc_fused_init() { (void) hc_fused_supported(); }
+void hc_fused_init() { (void) hc_fused_supported(); (void) hc8_gr_reserve(); }   // v139: the once-per-card seam also reserves the hc8 down-scratch OUTSIDE any capture (mtp/load.cpp:312 + verify/lifecycle.cpp:143)
 void hc_fused_set_debug(unsigned long long* dbg) {
     g_dbg = dbg;
     hc_fused_set_debug_a3b(dbg);

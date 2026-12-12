@@ -18,6 +18,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <mutex>
 #include "basalt/log.hpp"
 
 namespace basalt::kernels {
@@ -32,6 +33,43 @@ constexpr int DOWN_ROWS = 4;      // rows per cluster (even)
 constexpr int DOWN_THREADS = 256;   // two halves of one stream's columns
 constexpr int UP_THREADS = 256;
 
+// the step-9 v139 (Qwen4Max round-9 §2): the hc8 down-scratch reserved ONCE at init, WORST CASE, per device.
+// kRowsMax = (MAX_LR + MAX_HC + DOWN_ROWS - 1) / DOWN_ROWS = 129; kWantMax = (MT/TILE + 1) * 129 = 1161 rows;
+// part = 1161 * (MAX_HC+1) * TILE * 4 = 181 KiB, done = 1161 * 4 = 4.5 KiB -- every legal geometry fits
+// forever, so the growth branch (and its cudaFree of pointers baked into live execs) is dead code.
+namespace {
+constexpr unsigned kRowsMax = (unsigned)((MAX_LR + MAX_HC + DOWN_ROWS - 1) / DOWN_ROWS);   // 129
+constexpr unsigned kWantMax = (unsigned)((MT / TILE + 1) * kRowsMax);                      // 1161
+constexpr size_t kPartBytes = (size_t)kWantMax * (MAX_HC + 1) * TILE * sizeof(float);      // 185760
+constexpr size_t kDoneBytes = (size_t)kWantMax * sizeof(unsigned int);                     // 4644
+struct Scratch { float* part = nullptr; unsigned int* done = nullptr; };
+Scratch g_scratch[16];                 // device addresses: ONE PER DEVICE (the old function-local statics were one per process)
+std::mutex g_scratch_mu;
+} // namespace
+
+// the step-9 v139 contract: called OUTSIDE any capture, on the device that will run the kernels --
+// hc_fused_init() (the documented once-per-card seam: verify/lifecycle.cpp:143 AND mtp/load.cpp:312).
+// Idempotent; launches nothing. (Declared in fused_gr.hpp; the Scratch/g_scratch above stay file-local.)
+} // namespace
+
+bool hc8_gr_reserve() {
+    if (!hc8_enabled()) return true;
+    int dev = 0;
+    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 16) return false;
+    std::lock_guard<std::mutex> lk(g_scratch_mu);
+    Scratch& s = g_scratch[dev];
+    if (s.part != nullptr) return true;            // worst case, once, never grown
+    float* p = nullptr; unsigned int* d = nullptr;
+    if (cudaMalloc(&p, kPartBytes) != cudaSuccess) { cudaGetLastError(); return false; }
+    if (cudaMalloc(&d, kDoneBytes) != cudaSuccess) { cudaGetLastError(); cudaFree(p); return false; }
+    if (cudaMemset(d, 0, kDoneBytes) != cudaSuccess) { cudaGetLastError(); cudaFree(p); cudaFree(d); return false; }
+    s.part = p; s.done = d;
+    basalt::log::info("basalt hc8", "scratch reserved CUDA%d: part %p (%zu B) done %p (%zu B) rows %u",
+                      dev, (void*)p, kPartBytes, (void*)d, kDoneBytes, kWantMax);
+    return true;
+}
+
+namespace {
 struct Hc8Gr {
     const float* R[MT];
     float* R_out[MT];
@@ -387,128 +425,44 @@ bool hc8_gr_read_multi(const FusedGrArgs* a, int n_tok, int64_t n_embd, int64_t 
     p.apply = a[0].apply; p.eps = a[0].eps; p.abort = a[0].abort;
     cudaStream_t st = (cudaStream_t) stream;
     const unsigned rows = (unsigned) ((p.lr + p.ninj + DOWN_ROWS - 1) / DOWN_ROWS);
-    // the down kernel's cross-CTA partials (the cluster's shared memory, in global) and the rows' arrival counters,
-    // for tiles z = 0 .. MT/TILE and rows grp < (MAX_LR + MAX_HC) / DOWN_ROWS + 1; the counters are zero on first
-    // touch (static), the monotonic epoch spin never needs them reset
-    static float* s_part = nullptr;
-    static unsigned int* s_done = nullptr;
-    // s_rows starts at the smallest legal `rows` ((MAX_HC+MAX_HC+DOWN_ROWS-1)/DOWN_ROWS = 3): the load-time
-    // gr_read on the non-capturing default stream then ALWAYS forms the static scratch, so a later
-    // capture_prefill_dev's gr_read finds s_part != nullptr and takes the static path too -- the reference's
-    // 'allocated before any capture' contract. (The capture-time cudaMallocAsync branch stays as the
-    // last-resort guard; it never fires on the serve path now.)
-    static unsigned s_rows = (unsigned) ((MAX_HC + MAX_HC + DOWN_ROWS - 1) / DOWN_ROWS);
     const unsigned zmax = (unsigned) (MT / TILE);
     const unsigned want_rows = (zmax + 1) * rows;
-    if (s_part == nullptr || s_rows < want_rows) {
-        const size_t bytes = (size_t) (zmax + 1) * rows * (MAX_HC + 1) * TILE * sizeof(float);
-        const size_t cbytes = (size_t) (zmax + 1) * rows * sizeof(unsigned int);
+    (void) want_rows;   // the v139 growth branch is DEAD: want_rows <= kWantMax for every legal geometry
+    int dev = 0; (void) cudaGetDevice(&dev);
+    Scratch& s = (dev >= 0 && dev < 16) ? g_scratch[dev] : g_scratch[0];
+    if (s.part == nullptr) {
         cudaStreamCaptureStatus cap = cudaStreamCaptureStatusNone;
         (void) cudaStreamIsCapturing(st, &cap);
         if (cap != cudaStreamCaptureStatusNone) {
-            // the first gr_read landed inside a window capture (the rebase's graph-capture order): a plain
-            // cudaMalloc/memset is illegal mid-capture (cudaErrorStreamCaptureUnsupported, the exact
-            // 'operation not permitted when stream is capturing' this lane died with).
-            // the step-9 v138 (the core.15668 verdict, hc8_gr.cu:188 inlined from :232): a cudaMallocAsync
-            // made DURING a stream capture is an OWNED node of the captured graph -- cudaGraphExecDestroy
-            // frees it. The verify lane was immune (place_graph re-captures every generation and always
-            // holds a live pointer), but mtp's prefill_dev_exec_[T] is captured ONCE while the window
-            // graphs are alive: its baked p.part/p.done died with the first window-graph exec rebuild ->
-            // the first atomicAdd(&p.done[row]) in hc8_down_kernel faulted ('mtp prefill: an illegal
-            // memory access'; 'Device Unknown Exception' (30) = the free-node use-after-free class).
-            // The 13.0.2 matrix (six strikes): cudaMallocAsyncRetain (v135), cudaMemPoolSetRetain (v136)
-            // and cudaStreamSuspendCapture (v136c) are 13.1+; cudaMallocAsync on a non-capturing stream
-            // from a capturing THREAD is rejected (v136b: 'operation not permitted when stream is
-            // capturing' = the driver validates the THREAD); cudaStreamBeginCaptureToGraph EXISTS at
-            // cuda_runtime_api.h:2509 but the 13.0.2 driver REFUSES it on an already-capturing stream
-            // (v137d: cudaGraphCreate 'no error' -> begin 'the operation cannot be performed in the
-            // present state' -- the docs' 'calling thread's capture state is suspended' wording is the
-            // 13.1 behavior). The surviving pattern is the engine's OWN v46/v49-PROVEN recipe -- side-
-            // stream fork/join INSIDE the capture (cudaStreamCreateWithPriority is host-side, legal;
-            // event fork + join edge keeps EndCapture happy, the identical capture-legality argument as
-            // the v49 green baseline) -- combined with cudaGraphAddMemAllocNode on a THROWAWAY graph
-            // created on the side stream: the memalloc-node pointer lives until cudaGraphMemAllocNodeFree
-            // (immune to every cudaGraphExecDestroy), and the side stream's own EndCapture does not
-            // touch the outer capture on st. The counters' zero-init stays a capture-legal memsetAsync
-            // node in the capturing stream's order; the reallocation path's cudaFree (:429) owns the
-            // static copy.
-            float* np = nullptr; unsigned int* nd = nullptr;
-            cudaStream_t s2 = nullptr;
-            cudaEvent_t f2 = nullptr, j2 = nullptr;
-            cudaGraph_t sc = nullptr;
-            const cudaError_t ec = cudaStreamCreateWithPriority(&s2, cudaStreamNonBlocking, 0);
-            const cudaError_t eg = ec == cudaSuccess ? cudaGraphCreate(&sc, 0) : ec;   // 02:46 PROVED 'no error'
-            const cudaError_t ee = eg == cudaSuccess ? cudaEventCreateWithFlags(&f2, cudaEventDisableTiming) : eg;
-            const cudaError_t ej = ee == cudaSuccess ? cudaEventCreateWithFlags(&j2, cudaEventDisableTiming) : ee;
-            const cudaError_t ef = ej == cudaSuccess ? cudaEventRecord(f2, st) : ej;   // fork: s2 inherits the outer order
-            // v138f: the v138e mistake re-corrected -- cudaStreamBeginCapture(s2) creates its OWN
-            // implicit graph, so the two cudaGraphAddMemAllocNode calls still saw sc=nullptr
-            // ('alloc invalid argument' would repeat). The v138d run had the RIGHT pieces in the
-            // wrong order: host cudaGraphCreate ('no error' at 02:46) + documented
-            // allocType=Pinned/handleTypes=None -- but it then passed sc to AddMemAllocNode
-            // BEFORE any capture AND after eb was removed, e1 chaining off ef. Here: create the
-            // explicit child graph FIRST, add both memalloc nodes to it, then the s2 capture-
-            // end/join edge wires its order into the outer capture. If the join event on the
-            // never-captured s2 is rejected, the 13.0.2 memalloc-node route is exhausted and
-            // the fallback is fixing the pre-capture warm contract (static cudaMalloc wins).
-            cudaMemAllocNodeParams pa = {}, pb = {};
-            pa.poolProps.allocType = cudaMemAllocationTypePinned;
-            pa.poolProps.handleTypes = cudaMemHandleTypeNone;
-            pa.bytesize = bytes;
-            pa.poolProps.location.type = cudaMemLocationTypeDevice;
-            pa.poolProps.location.id = 0;
-            const cudaError_t e1 = ef == cudaSuccess ? cudaGraphAddMemAllocNode(nullptr, sc, nullptr, 0, &pa) : ef;
-            np = (float*) pa.dptr;
-            pb.poolProps.allocType = cudaMemAllocationTypePinned;
-            pb.poolProps.handleTypes = cudaMemHandleTypeNone;
-            pb.bytesize = cbytes;
-            pb.poolProps.location.type = cudaMemLocationTypeDevice;
-            pb.poolProps.location.id = 0;
-            const cudaError_t e2 = e1 == cudaSuccess ? cudaGraphAddMemAllocNode(nullptr, sc, nullptr, 0, &pb) : e1;
-            nd = (unsigned int*) pb.dptr;
-            const cudaError_t ew = e2 == cudaSuccess ? cudaEventRecord(j2, s2) : e2;         // join on the side stream
-            const cudaError_t et = ew == cudaSuccess ? cudaStreamWaitEvent(st, j2, 0) : ew;  // outer order waits for the allocs
-            const cudaError_t e3 = et == cudaSuccess ? cudaMemsetAsync(nd, 0, cbytes, st) : cudaErrorInvalidValue;
-            if (sc != nullptr) cudaGraphDestroy(sc);   // the POINTERS survive the handle destroy
-            if (s2 != nullptr) cudaStreamDestroy(s2);
-            if (f2 != nullptr) cudaEventDestroy(f2);
-            if (j2 != nullptr) cudaEventDestroy(j2);
-            if (ec != cudaSuccess || eg != cudaSuccess || ee != cudaSuccess || ej != cudaSuccess
-                || ef != cudaSuccess || e1 != cudaSuccess || e2 != cudaSuccess
-                || ew != cudaSuccess || et != cudaSuccess || e3 != cudaSuccess) {
-                size_t free_b = 0, total_b = 0;
-                (void) cudaMemGetInfo(&free_b, &total_b);
-                basalt::log::error("basalt", "hc8_gr_read: the partial scratch allocation failed (capture path: stream %s, graph %s, ev %s/%s, fork %s, alloc %s/%s, rec %s, wait %s, memset %s; "
-                                             "%zu bytes requested, %zu MiB free of %zu MiB)",
-                             cudaGetErrorString(ec), cudaGetErrorString(eg),
-                             cudaGetErrorString(ee), cudaGetErrorString(ej),
-                             cudaGetErrorString(ef),
-                             cudaGetErrorString(e1), cudaGetErrorString(e2),
-                             cudaGetErrorString(ew), cudaGetErrorString(et),
-                             cudaGetErrorString(e3),
-                             bytes, free_b >> 20, total_b >> 20);
-                std::exit(1);
-            }
-            p.part = np; p.done = nd;
-        } else {
-            if (s_part) { cudaFree(s_part); cudaFree(s_done); }
-            const cudaError_t e1 = cudaMalloc(&s_part, bytes);
-            const cudaError_t e2 = e1 == cudaSuccess ? cudaMalloc(&s_done, cbytes) : e1;
-            const cudaError_t e3 = e2 == cudaSuccess ? cudaMemset(s_done, 0, cbytes) : e2;
-            if (e1 != cudaSuccess || e2 != cudaSuccess || e3 != cudaSuccess) {
-                size_t free_b = 0, total_b = 0;
-                (void) cudaMemGetInfo(&free_b, &total_b);
-                basalt::log::error("basalt", "hc8_gr_read: the partial scratch allocation failed (part %s, done %s, memset %s; "
-                                             "%zu bytes requested, %zu MiB free of %zu MiB)",
-                             cudaGetErrorString(e1), cudaGetErrorString(e2), cudaGetErrorString(e3),
-                             bytes, free_b >> 20, total_b >> 20);
-                std::exit(1);
-            }
-            s_rows = want_rows;
-            p.part = s_part; p.done = s_done;
+            // v135c's LOUD failure is the CORRECT permanent behaviour (Qwen4Max round-9 §2): a capture-time
+            // first touch means the hc8_gr_reserve() init contract was violated -- the old graph-OWNED
+            // cudaMallocAsync fallback was the IMA itself (core.15668: hc8_down atomicAdd(&p.done[row]),
+            // hc8_gr.cu:188 inlined :232), so it is deleted, not repaired. Fail at the offending call,
+            // named, instead of post-hoc as a dangling-pointer 'Device Unknown Exception' (30).
+            basalt::log::error("basalt", "hc8_gr_read: scratch not reserved before capture (CUDA%d, n_tok %d, rows %u). hc8_gr_reserve() must run at init, outside any capture.",
+                                 dev, n_tok, rows);
+            std::exit(1);
         }
-    } else
-        p.part = s_part; p.done = s_done;
+        if (!hc8_gr_reserve()) {
+            size_t free_b = 0, total_b = 0;
+            (void) cudaMemGetInfo(&free_b, &total_b);
+            basalt::log::error("basalt", "hc8_gr_read: the partial scratch reservation failed (CUDA%d; %zu bytes, %zu MiB free of %zu MiB)",
+                                 dev, kPartBytes, free_b >> 20, total_b >> 20);
+            std::exit(1);
+        }
+    }
+    p.part = s.part; p.done = s.done;
+    // the round-9 §6 discriminator (kept permanent): name the pointer class at the launch site --
+    // attrs rc != success or type != cudaMemoryTypeDevice means the pointer died BEFORE the launch,
+    // excluding any in-graph race; done == g_scratch[dev].done proves the static (reserved) path.
+    {
+        cudaPointerAttributes a{};
+        const cudaError_t pe = cudaPointerGetAttributes(&a, p.done);
+        basalt::log::raw("hc8 dev=%d n_tok=%d rows=%u cap=%d part=%p done=%p attrs rc=%d (%s) type=%d adev=%d",
+                         dev, n_tok, rows, (int) cudaStreamCaptureStatusNone, (void*) p.part, (void*) p.done,
+                         (int) pe, cudaGetErrorString(pe), (int) a.type, a.device);
+        cudaGetLastError();
+    }
     const unsigned cols = (unsigned) ((n_embd + UP_THREADS / 32 - 1) / (UP_THREADS / 32));
     // whole tiles of 8 tokens side by side in one launch pair, then the rest: every token's values are the same
     // operations whatever its tile or the window's width
