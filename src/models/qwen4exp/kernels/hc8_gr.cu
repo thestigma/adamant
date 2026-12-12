@@ -437,17 +437,21 @@ bool hc8_gr_read_multi(const FusedGrArgs* a, int n_tok, int64_t n_embd, int64_t 
             cudaEvent_t f2 = nullptr, j2 = nullptr;
             cudaGraph_t sc = nullptr;
             const cudaError_t ec = cudaStreamCreateWithPriority(&s2, cudaStreamNonBlocking, 0);
-            const cudaError_t eg = ec == cudaSuccess ? cudaGraphCreate(&sc, 0) : ec;   // host-side create: v137d proved 'no error'
+            const cudaError_t eg = ec == cudaSuccess ? cudaGraphCreate(&sc, 0) : ec;   // 02:46 PROVED 'no error'
             const cudaError_t ee = eg == cudaSuccess ? cudaEventCreateWithFlags(&f2, cudaEventDisableTiming) : eg;
             const cudaError_t ej = ee == cudaSuccess ? cudaEventCreateWithFlags(&j2, cudaEventDisableTiming) : ee;
-            const cudaError_t ef = ej == cudaSuccess ? cudaEventRecord(f2, st) : ej;   // fork: the child graph inherits the outer order
+            const cudaError_t ef = ej == cudaSuccess ? cudaEventRecord(f2, st) : ej;   // fork: s2 inherits the outer order
+            // v138f: the v138e mistake re-corrected -- cudaStreamBeginCapture(s2) creates its OWN
+            // implicit graph, so the two cudaGraphAddMemAllocNode calls still saw sc=nullptr
+            // ('alloc invalid argument' would repeat). The v138d run had the RIGHT pieces in the
+            // wrong order: host cudaGraphCreate ('no error' at 02:46) + documented
+            // allocType=Pinned/handleTypes=None -- but it then passed sc to AddMemAllocNode
+            // BEFORE any capture AND after eb was removed, e1 chaining off ef. Here: create the
+            // explicit child graph FIRST, add both memalloc nodes to it, then the s2 capture-
+            // end/join edge wires its order into the outer capture. If the join event on the
+            // never-captured s2 is rejected, the 13.0.2 memalloc-node route is exhausted and
+            // the fallback is fixing the pre-capture warm contract (static cudaMalloc wins).
             cudaMemAllocNodeParams pa = {}, pb = {};
-            // the 02:38 header read: cudaMemPoolProps.allocType's doc -- 'Currently must be specified as
-            // cudaMemAllocationTypePinned' -- the zero-init left it at enum value 0 (Invalid) ->
-            // 'alloc: invalid argument' on the FIRST AddMemAllocNode. cudaMemAllocNodeParams itself
-            // (driver_types.h:2230) carries ONLY poolProps/accessDescs/accessDescCount/bytesize/dptr.
-            // handleTypes=0 (cudaMemHandleTypeNone) is the documented requirement for graph memalloc
-            // nodes ('IPC is not supported'); maxSize=0 = system default; reserved[]=0 from {}.
             pa.poolProps.allocType = cudaMemAllocationTypePinned;
             pa.poolProps.handleTypes = cudaMemHandleTypeNone;
             pa.bytesize = bytes;
@@ -462,6 +466,7 @@ bool hc8_gr_read_multi(const FusedGrArgs* a, int n_tok, int64_t n_embd, int64_t 
             pb.poolProps.location.id = 0;
             const cudaError_t e2 = e1 == cudaSuccess ? cudaGraphAddMemAllocNode(nullptr, sc, nullptr, 0, &pb) : e1;
             nd = (unsigned int*) pb.dptr;
+            const cudaError_t e4 = CUDA_SUCCESS;   // no s2 capture in this shape
             const cudaError_t ew = e2 == cudaSuccess ? cudaEventRecord(j2, s2) : e2;         // join on the side stream
             const cudaError_t et = ew == cudaSuccess ? cudaStreamWaitEvent(st, j2, 0) : ew;  // outer order waits for the allocs
             const cudaError_t e3 = et == cudaSuccess ? cudaMemsetAsync(nd, 0, cbytes, st) : cudaErrorInvalidValue;
@@ -474,14 +479,13 @@ bool hc8_gr_read_multi(const FusedGrArgs* a, int n_tok, int64_t n_embd, int64_t 
                 || ew != cudaSuccess || et != cudaSuccess || e3 != cudaSuccess) {
                 size_t free_b = 0, total_b = 0;
                 (void) cudaMemGetInfo(&free_b, &total_b);
-                basalt::log::error("basalt", "hc8_gr_read: the partial scratch allocation failed (capture path: stream %s, graph %s, ev %s/%s, fork %s, alloc %s/%s, rec %s, wait %s, memset %s; "
+                basalt::log::error("basalt", "hc8_gr_read: the partial scratch allocation failed (capture path: stream %s, ev %s/%s, fork %s, begin %s, alloc %s/%s, end %s, rec %s, wait %s, memset %s; "
                                              "%zu bytes requested, %zu MiB free of %zu MiB)",
-                             cudaGetErrorString(ec), cudaGetErrorString(eg),
-                             cudaGetErrorString(ee), cudaGetErrorString(ej),
-                             cudaGetErrorString(ef),
+                             cudaGetErrorString(ec), cudaGetErrorString(ee), cudaGetErrorString(ej),
+                             cudaGetErrorString(ef), cudaGetErrorString(eb),
                              cudaGetErrorString(e1), cudaGetErrorString(e2),
-                             cudaGetErrorString(ew), cudaGetErrorString(et),
-                             cudaGetErrorString(e3),
+                             cudaGetErrorString(e4), cudaGetErrorString(ew),
+                             cudaGetErrorString(et), cudaGetErrorString(e3),
                              bytes, free_b >> 20, total_b >> 20);
                 std::exit(1);
             }
