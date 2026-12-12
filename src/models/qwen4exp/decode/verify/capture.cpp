@@ -68,6 +68,7 @@ bool Verifier::capture(int T, std::string& err) {
     cudaGraph_t graph = nullptr;
     const cudaError_t ce = cudaStreamEndCapture(cs_, &graph);
     if (!ok) {
+        basalt::log::raw("CAP-DEBUG T=%d pdl=%d rerr=%s", T, (int) pdl_try, rerr.c_str());   // TEMPORARY discriminator (drift-audit follow-up; remove with the m_strip pass)
         if (graph) cudaGraphDestroy(graph);
         if (pdl_try) {
             // the step-9 v44: TOLERATE the pre-existing T=1 PDL failure when record_window

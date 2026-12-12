@@ -115,6 +115,7 @@ bool Verifier::WindowRecorder::post(int64_t l) {
             // lz_fork_ edge (the 09:15 pre-cut :104 shape) with the live :216 skip --
             // the v46 x live-guard cross was never smoked; v56 mapped cseen + v60
             // dumps + v62/v63 priority/PDL exonerations all stay
+            cudaEventRecord(v_.lz_fork_, cs);   // the step-9 v64 fork point: the :118 wait below AND the v110 stop=nullptr sibling proof (:132-134 'lz_fork_ records at :119') require the in-capture record -- 3706ca81's unwrap dropped it (DRIFT-AUDIT-2026-12-12 fixup-3)
             cudaStreamWaitEvent(v_.lz_s_, v_.lz_fork_, 0);
             // the step-9 v108: the DIAGNOSTIC pre-raise -- the host writes the ring's mark
             // into cseen (the v99b Portable page) BEFORE the lazy commit's launch, so
