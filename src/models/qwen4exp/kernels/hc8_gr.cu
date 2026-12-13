@@ -39,7 +39,7 @@ constexpr int UP_THREADS = 256;
 namespace {
 constexpr unsigned kRowsMax = (unsigned)((MAX_LR + MAX_HC + DOWN_ROWS - 1) / DOWN_ROWS);   // 129
 constexpr unsigned kWantMax = (unsigned)((MT / TILE + 1) * kRowsMax);                      // 1161
-constexpr size_t kPartBytes = (size_t)kWantMax * (MAX_HC + 1) * TILE * sizeof(float);      // 185760
+constexpr size_t kPartBytes = (size_t)kWantMax * MAX_HC * (DOWN_ROWS + 1) * TILE * sizeof(float);   // 743040
 constexpr size_t kDoneBytes = (size_t)kWantMax * sizeof(unsigned int);                     // 4644
 struct Scratch { float* part = nullptr; unsigned int* done = nullptr; };
 Scratch g_scratch[16];                 // device addresses: ONE PER DEVICE (the old function-local statics were one per process)
@@ -138,20 +138,21 @@ __device__ void hc8_down(const Hc8Gr& p, int c, int grp) {
     namespace cg = cooperative_groups;
     constexpr int NW = DOWN_THREADS / 32;
     __shared__ float red[NW][DOWN_ROWS + 1][TT];   // the rows' dot products, then the sum of squares
-    // the step-9 v140 (Qwen round-9 §7 prescription + GLM §7.1, RESOLVED against upstream v0.7.1 blob
-    // 3d3e8a2c -- my v139b '160/row' line was WRONG: 729*160*4 = 466,560 != the measured 116,640; the
-    // original 40-floats/row formula (729*40*4 == 116,640 EXACTLY) is the allocation ground truth, and
-    // kPartBytes = kWantMax*(MAX_HC+1)*TILE*4 = 185,760 agrees). Upstream read peers via
-    // cl.map_shared_rank(&part[0][0], cc) (:180) = CTA cc's OWN [DOWN_ROWS+1][TT] slice; the step-4
-    // global move (ba5b855d) needed [tile][grp][stream cc][r][t] = row*(MAX_HC+1)*TT + cc*(DOWN_ROWS+1)*TT
-    // -- the READER (:270) always had it right; the writer kept the shared-era '+ c*TT' (a silent
-    // WRONG-VALUES bug for hc>=2) AND both sites omitted blockIdx.z (upstream's t0 = t_base + z*TT at
-    // :165 proves each z tile owns its slot row: full>=2 aliased one row across tiles; a remainder
-    // launch at n_tok=17 computes row 1376 > 1161 = OOB -- unreachable by hc8_parity's '1..8 tokens'
-    // header coverage). ONE tile expression at all three sites (writer/counter/reader); worst-case tail:
-    // 1160*40 + 3*40 + 8 = 46,440 floats = 185,760 B == kPartBytes EXACTLY -- zero slack, exactly sized.
+    // the step-9 v140 (Qwen round-9 §7 + GLM §7.1) recorded "my v139b '160/row' line was WRONG:
+    // 729*160*4 = 466,560 != the measured 116,640" and took 40 floats/row (729*40*4 == 116,640) as
+    // "the allocation ground truth". THAT WAS A UNITS TRAP: 729*160 = 116,640 FLOATS (== 466,560 B,
+    // the correct size) and 729*40*4 = 116,640 BYTES (the undersized size) are the SAME NUMBER, so
+    // matching a floats-product against a bytes measurement inverted the verdict -- and the
+    // (MAX_HC+1) == (DOWN_ROWS+1) == 5 coincidence made writer and reader look mutually consistent
+    // while both aliased: slot (grp,stream) = grp + stream, so stream 1 of row g and stream 0 of
+    // row g+1 share one 40-float slice, and done[row] only rendezvouses the MAX_HC CTAs of a single
+    // group. v140's real findings STAND: the shared-era writer '+ c*TT' was wrong for hc>=2, and
+    // both sites had omitted blockIdx.z (row 1376 > 1161 = OOB at n_tok=17; unreachable by
+    // hc8_parity's '1..8 tokens' coverage) -- the ONE tile expression at all three sites remains.
+    // Corrected here: a row owns MAX_HC*(DOWN_ROWS+1)*TT = 160 floats, kPartBytes = 743,040.
+    // (GLM round-1 rank 1 + Qwen4Max round-1 independently; see docs/DEVIATIONS-v0.7.1.md.)
     const int tile = p.t_base / TILE + (int) blockIdx.z;
-    float* const part = p.part + (size_t) (tile * (int) gridDim.y + grp) * ((MAX_HC + 1) * TT) + c * ((DOWN_ROWS + 1) * TT);
+    float* const part = p.part + ((size_t) (tile * (int) gridDim.y + grp) * MAX_HC + c) * ((DOWN_ROWS + 1) * TT);
     // part[0 .. DOWN_ROWS * TT - 1] this CTA's rows' dot products, part[DOWN_ROWS * TT + t] its stream's sum of
     // squares; the peers read the same layout through p.part (the cluster's shared memory, in global).
     const int D = p.n * p.hc, nrows = p.lr + p.ninj, ns = p.n / 4;
@@ -262,10 +263,10 @@ __device__ void hc8_down(const Hc8Gr& p, int c, int grp) {
         const int r = i / TT, t = i % TT, k = grp * DOWN_ROWS + r;
         if (r % MAX_HC != c || k >= nrows) continue;
         float v = 0.0f;
-        const float* rp = p.part + (size_t) (tile * (int) gridDim.y + grp) * ((MAX_HC + 1) * TT);
+        const float* rp = p.part + (size_t) (tile * (int) gridDim.y + grp) * (MAX_HC * (DOWN_ROWS + 1) * TT);
         for (int cc = 0; cc < p.hc; ++cc)
-            v = fmaf(rsqrtf(rp[cc * (MAX_HC + 1) * TT + DOWN_ROWS * TT + t] / (float) p.n + p.eps),
-                     rp[cc * (MAX_HC + 1) * TT + r * TT + t], v);
+            v = fmaf(rsqrtf(rp[cc * ((DOWN_ROWS + 1) * TT) + DOWN_ROWS * TT + t] / (float) p.n + p.eps),
+                     rp[cc * ((DOWN_ROWS + 1) * TT) + r * TT + t], v);
         if (k < p.lr) {
             const float x = v / (float) p.hc;
             p.lo[t0 + t][k] = x / (1.0f + expf(-x));
