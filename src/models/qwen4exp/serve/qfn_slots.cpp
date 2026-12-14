@@ -60,7 +60,7 @@ bool QfnEngine::zero_slot(int b, std::string& e) {
         // DIAGNOSTIC (TEMPORARY, NOT for upstream): E4 sentinel -- a diagnostics-only fill so any
         // word that is neither ~12.07f nor a plausible state value carries the writer's footprint
         // (if it decodes as bf16 expert weights, the loan-return theory is proven outright).
-        if (!o.dump_tap.empty()) {
+        if (!o.dump_tap.empty() && u.gdn_state != nullptr) {
             basalt::core::ConversationStateSizes zs;
             if (basalt::core::conversation_state_sizes(g, zs, e))
                 (void) cudaMemsetAsync(u.gdn_state, 0x41, zs.gdn * sizeof(float),
