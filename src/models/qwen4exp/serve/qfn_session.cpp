@@ -390,6 +390,10 @@ Result QfnSession::set_history(const int32_t* tokens, int64_t n) {
 Result QfnSession::prefill_chunk(const basalt::model::PrefillRequest& r) {
     std::string err;
     if (r.pos == 0 && !e_.zero_slot(b_, err)) return {Status::Error, err};
+    // DIAGNOSTIC (W0, TEMPORARY): the state as the request finds it (post-zero_slot, pre-any
+    // prefill work) -- separates 'this request's prefill wrote NaN' from 'stale warmup NaN
+    // in a region zero_slot does not cover'.
+    if (r.pos == 0) e_.tap_state_plane(b_, "request-start", -1);
     if (!reading_ && !e_.drive.d.usage.empty() && e_.stages.empty()) e_.sp.route_hist_reset();   // counts this prompt's routing for the usage seed
     reading_ = true;
     read_pos_ = r.pos + r.n_tokens;   // DIAGNOSTIC (E1, TEMPORARY): the live state rows after this part

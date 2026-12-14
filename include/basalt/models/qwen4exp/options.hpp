@@ -26,6 +26,9 @@ struct Options : CommonOptions {
     std::string dump_tap;
     /// DIAGNOSTIC (TEMPORARY, NOT for commit): flush ceiling on the tap's window base (default 256).
     int64_t tap_max_base = 256;
+    /// DIAGNOSTIC (TEMPORARY, NOT for commit): a directory for tap_state_plane's full gdn dumps
+    /// (one .f32 file per tag) -- the offline [layer, offset] histogram source (round-8 W runs).
+    std::string dump_tap_state_dir;
     /// The head input, `bb.mixed`.  It exists so the head can be SPLIT: steps 1-4 (the per-stream norm, the two
     /// bf16 projections and the stream mean) recompute cheaply in Python, and only the large GEMV does not.
     std::string dump_mixed;

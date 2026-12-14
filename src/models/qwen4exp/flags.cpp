@@ -28,6 +28,7 @@ bool parse_flag(const std::string& a, model::FlagArgs& args, Options& o, int& co
     else if (a == "--dump-residual") o.dump_residual = args.next("--dump-residual");
     else if (a == "--dump-tap") o.dump_tap = args.next("--dump-tap");
     else if (a == "--tap-max-base") o.tap_max_base = std::atoll(args.next("--tap-max-base"));
+    else if (a == "--dump-tap-state-dir") o.dump_tap_state_dir = args.next("--dump-tap-state-dir");   // DIAGNOSTIC (TEMPORARY)
     else if (a == "--dump-mixed") o.dump_mixed = args.next("--dump-mixed");
     else if (a == "--dump-routing") o.dump_routing = args.next("--dump-routing");
     else if (a == "--ple-gguf") o.ple_gguf = args.next("--ple-gguf");

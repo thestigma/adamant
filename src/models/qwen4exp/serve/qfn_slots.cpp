@@ -57,14 +57,19 @@ bool QfnEngine::zero_slot(int b, std::string& e) {
             e = std::string("zeroing slot ") + std::to_string(b) + "'s state: " + cudaGetErrorString(cudaGetLastError());
             return false;
         }
-        // DIAGNOSTIC (TEMPORARY, NOT for upstream): E4 sentinel -- DISABLED: the 0x41 memset
-        // provokes a sticky 'invalid argument' on this tree (isolated by removal; re-investigate
-        // separately). E1's pre/post device_copy dumps are unaffected and carry the verdict.
-        if (false && !o.dump_tap.empty() && u.gdn_state != nullptr) {
+        // DIAGNOSTIC (TEMPORARY, NOT for upstream): E4 sentinel -- a diagnostics-only fill so any
+        // word that is neither ~12.07f nor a plausible state value carries the writer's footprint.
+        // UNITS FIX (round-8 reply-2): z.gdn is BYTES -- the earlier z.gdn*4 overran the plane
+        // past its end into the take()-carved QSA/moe regions (the sticky invalid-argument).
+        if (!o.dump_tap.empty() && u.gdn_state != nullptr) {
             basalt::core::ConversationStateSizes zs;
-            if (basalt::core::conversation_state_sizes(g, zs, e))
-                (void) cudaMemsetAsync(u.gdn_state, 0x41, zs.gdn * sizeof(float),
-                                       (cudaStream_t) (k == 0 ? main_cs : (void*) stages[k - 1]->stream));
+            std::string ze;
+            if (basalt::core::conversation_state_sizes(g, zs, ze)) {
+                const cudaError_t me = cudaMemsetAsync(u.gdn_state, 0x41, zs.gdn,   // BYTES
+                                                       (cudaStream_t) (k == 0 ? main_cs : (void*) stages[k - 1]->stream));
+                if (me != cudaSuccess)
+                    basalt::log::error("tap", "E4 sentinel memset b=%d k=%d: %s", b, (int) k, cudaGetErrorString(me));
+            }
         }
     }
     // A subsequent solo_leave() writes solo_bound_'s PLE window back to slot_state(solo_b_); clear it here so a
@@ -345,6 +350,11 @@ void QfnEngine::slot_set_history(int b, const int32_t* tokens, int64_t n) {
 // Positions [r.pos, r.pos + r.n_tokens) of the slot's prompt.  `r.tokens - r.pos` is the prompt from its first token (the
 // engine reads parts of one vector).  0: read; else an error in `e` (or a stop the caller found).
 int64_t QfnEngine::slot_read(int b, const basalt::model::PrefillRequest& r, std::string& e, QfnSession* self) {
+    // DIAGNOSTIC (part-log, TEMPORARY): the exact part structure -- which requests take the
+    // window path (self != nullptr) vs the prompt path, and each part's [pos, pos+n).
+    if (!o.dump_tap.empty())
+        basalt::log::info("tap", "slot_read b=%d pos=%lld n=%lld path=%s", b,
+                          (long long) r.pos, (long long) r.n_tokens, self ? "windows" : "prompt");
     solo_leave(e);
     if (const cudaError_t pending = cudaGetLastError(); pending != cudaSuccess)
         basalt::log::warn("basalt serve", "a CUDA error was pending before slot %d's read: %s", b, cudaGetErrorString(pending));
@@ -474,14 +484,16 @@ void QfnEngine::tap_state_plane(int b, const char* tag, int64_t positions) {
     basalt::core::ConversationStateSizes z;
     std::string se;
     if (!basalt::core::conversation_state_sizes(g, z, se)) return;   // whole-model z.gdn == session's (gdn_alloc == n_gdn, single card)
-    std::vector<float> host(z.gdn);
+    std::vector<float> host(z.gdn / 4);   // z.gdn is BYTES (cudaMemcpy semantics): the plane is z.gdn/4 floats
     if (basalt::core::device_copy(host.data(), u.gdn_state, z.gdn, cudaMemcpyDeviceToHost) != cudaSuccess) return;
     const int64_t n_gdn = g.n_gdn_layers();
-    const int64_t row = n_gdn > 0 ? (int64_t) (z.gdn / (size_t) n_gdn) : (int64_t) z.gdn;   // per-layer stride (gdn_alloc rows)
-    const int64_t live = positions < 0 ? (int64_t) z.gdn : std::min<int64_t>(positions * row, (int64_t) z.gdn);
+    // UNITS (round-8 reply-2 fix): z.gdn is BYTES; host.size() == z.gdn/4 floats (the vector<float> size proves it).
+    const int64_t nfloats = (int64_t) host.size();
+    const int64_t row = n_gdn > 0 ? nfloats / n_gdn : nfloats;   // per-layer stride in FLOATS (817,152)
+    const int64_t live = positions < 0 ? nfloats : std::min<int64_t>(positions * row, nfloats);
     int64_t nf = 0, nfl = 0, sent = 0, sentl = 0;
     double sos = 0;
-    for (int64_t i = 0; i < (int64_t) z.gdn; ++i) {
+    for (int64_t i = 0; i < nfloats; ++i) {
         const float f = host[i];
         const bool is_sent = f > 12.07f && f < 12.071f;   // E4: 0x41414141
         if (!std::isfinite(f)) { ++nf; if (i < live) ++nfl; }
@@ -490,6 +502,14 @@ void QfnEngine::tap_state_plane(int b, const char* tag, int64_t positions) {
     basalt::log::info("tap", "read_finish %s b=%d gdn nonfinite=%lld/%zu sos=%e sentinel=%lld | LIVE(pos=%lld) nonfinite=%lld/%lld sentinel=%lld",
                       tag, b, (long long) nf, host.size(), sos, (long long) sent,
                       (long long) positions, (long long) nfl, (long long) live, (long long) sentl);
+    // DIAGNOSTIC (W-histogram): full host buffer once per tag, for the offline [layer, offset] matrix.
+    if (!o.dump_tap_state_dir.empty()) {
+        const std::string path = o.dump_tap_state_dir + "/gdn_" + tag + ".f32";
+        if (FILE* f = std::fopen(path.c_str(), "wb")) {
+            std::fwrite(host.data(), sizeof(float), host.size(), f);
+            std::fclose(f);
+        }
+    }
 }
 
 bool QfnEngine::read_finish(int b, std::string& e, int64_t positions) {

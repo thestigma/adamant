@@ -311,6 +311,15 @@ bool QfnRead::read(int64_t a0, int64_t b0, const std::function<void(int64_t)>& p
         if (progress_) progress_(p0 + T);
         basalt::core::progress_at("reading the prompt (batched), done up to token", p0 + T);
         basalt::core::progress_beat();
+        // DIAGNOSTIC (W1, TEMPORARY): witness the state after EVERY prefill chunk (tagged with
+        // its p0/T) -- names the FIRST chunk whose carry leaves NaN, before touching src/prefill.
+        // Synchronous: the D2H lands after the chunk's stream-ordered writes.
+        if (!rt_.o.dump_tap.empty()) {
+            cudaStreamSynchronize(rt_.main_stream);
+            char tag[64];
+            std::snprintf(tag, sizeof tag, "chunk-p0-%lld-T-%lld", (long long) p0, (long long) T);
+            rt_.tap_state_plane(rt_.solo_b_ < 0 ? 0 : rt_.solo_b_, tag, p0 + T);
+        }
         return true;
     };
     basalt::prefill::Prefill& head = rt_.multi_gpu ? rt_.stages.back()->sp : rt_.sp;
