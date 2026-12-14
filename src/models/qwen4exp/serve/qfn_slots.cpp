@@ -60,11 +60,11 @@ bool QfnEngine::zero_slot(int b, std::string& e) {
         // DIAGNOSTIC (TEMPORARY, NOT for upstream): E4 sentinel -- a diagnostics-only fill so any
         // word that is neither ~12.07f nor a plausible state value carries the writer's footprint
         // (if it decodes as bf16 expert weights, the loan-return theory is proven outright).
-        if (!dump_tap_path_.empty()) {
+        if (!o.dump_tap.empty()) {
             basalt::core::ConversationStateSizes zs;
             if (basalt::core::conversation_state_sizes(g, zs, e))
                 (void) cudaMemsetAsync(u.gdn_state, 0x41, zs.gdn * sizeof(float),
-                                       k == 0 ? main_cs : (cudaStream_t) stages[k - 1]->stream);
+                                       (cudaStream_t) (k == 0 ? main_cs : (void*) stages[k - 1]->stream));
         }
     }
     // A subsequent solo_leave() writes solo_bound_'s PLE window back to slot_state(solo_b_); clear it here so a
@@ -469,7 +469,7 @@ bool QfnEngine::read_windows(QfnSession& self, const int64_t* ids, int64_t a, in
 // the prefill engine left it; pre clean + post NaN -> the REFILL is the writer (H4); both
 // clean -> the first window itself made it (witness semantics, E5).
 void QfnEngine::tap_state_plane(int b, const char* tag) {
-    if (dump_tap_path_.empty()) return;   // diagnostics gate: only with --dump-tap
+    if (o.dump_tap.empty()) return;   // diagnostics gate: only with --dump-tap
     basalt::core::SessionState& u = stage_state(0, b);
     basalt::core::ConversationStateSizes z;
     std::string se;
