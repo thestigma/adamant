@@ -56,9 +56,9 @@ bool Prefill::Run::Chunk::gdn(const core::LayerView& v) {
         // DIAGNOSTIC (round-11, TEMPORARY): the engine's own witness -- NaN census of THIS layer's
         // state block + conv tail right after the recurrence kernel returns (stream-synced once per
         // chunk, on the run's FIRST gdn layer: the earliest poisoned layer is the suspect).
-        if (gdn_index == 0 && getenv("ADAMANT_GDN_LAYER_WATCH")) {
-            static bool announced = false;
-            if (!announced) { announced = true; basalt::log::info("tap", "gdn-layer watch ACTIVE (first Chunk::gdn reached)"); }
+        if (getenv("ADAMANT_GDN_LAYER_WATCH")) {
+            static int seen = 0;
+            if (seen++ < 3 || gdn_index == 0) {
             cudaStreamSynchronize(m.cs);
             std::vector<float> blk(gdn_floats);
             cudaMemcpy(blk.data(), state, (size_t) gdn_floats * 4, cudaMemcpyDeviceToHost);
@@ -66,9 +66,10 @@ bool Prefill::Run::Chunk::gdn(const core::LayerView& v) {
             int64_t nfm = 0, nfc = 0;
             for (int64_t i = 0; i < gdn_floats; ++i)
                 if (!std::isfinite(blk[i])) { if (i < rec) ++nfm; else ++nfc; }
-            basalt::log::info("tap", "gdn-layer first T=%lld p0=%lld c0=%lld state matrix-NaN=%lld/%lld conv-NaN=%lld/%lld",
-                              (long long) T, (long long) p0, (long long) c0,
+            basalt::log::info("tap", "gdn-layer gi=%lld T=%lld p0=%lld c0=%lld state matrix-NaN=%lld/%lld conv-NaN=%lld/%lld",
+                              (long long) gdn_index, (long long) T, (long long) p0, (long long) c0,
                               (long long) nfm, (long long) rec, (long long) nfc, (long long) (gdn_floats - rec));
+            }
         }
         if (!dense_proj(m.gemm, false, v, nullptr, T, {{"ssm_out.weight", wo, m.bo}}, err, i8::Epilogue::StoreBF16))
             return false;
