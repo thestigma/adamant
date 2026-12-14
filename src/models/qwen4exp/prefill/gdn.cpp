@@ -57,6 +57,8 @@ bool Prefill::Run::Chunk::gdn(const core::LayerView& v) {
         // state block + conv tail right after the recurrence kernel returns (stream-synced once per
         // chunk, on the run's FIRST gdn layer: the earliest poisoned layer is the suspect).
         if (gdn_index == 0 && getenv("ADAMANT_GDN_LAYER_WATCH")) {
+            static bool announced = false;
+            if (!announced) { announced = true; basalt::log::info("tap", "gdn-layer watch ACTIVE (first Chunk::gdn reached)"); }
             cudaStreamSynchronize(m.cs);
             std::vector<float> blk(gdn_floats);
             cudaMemcpy(blk.data(), state, (size_t) gdn_floats * 4, cudaMemcpyDeviceToHost);
