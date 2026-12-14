@@ -114,6 +114,7 @@ private:
     bool solo_now() const { return e_.solo() || solo_win_; }
     bool solo_win_ = false;   ///< the last window ran on the verifier's solo path
     bool reading_ = false;   ///< a prompt read of this slot is open (its parts after the first, end_prompt)
+    int64_t read_pos_ = 0;   ///< DIAGNOSTIC (E1, TEMPORARY): the last prefill part's end position (live state rows)
 };
 
 }  // namespace basalt::models::qwen4exp::serve

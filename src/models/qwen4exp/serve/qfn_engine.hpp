@@ -564,9 +564,9 @@ private:
     void slot_set_history(int b, const int32_t* tokens, int64_t n);
     /// `self`: the slot's session (a short part is read through its windows: solo when the slot runs alone, else a one-segment batch window); null: the prompt path only
     int64_t slot_read(int b, const basalt::model::PrefillRequest& r, std::string& e, QfnSession* self = nullptr);
-    bool read_finish(int b, std::string& e);
+    bool read_finish(int b, std::string& e, int64_t positions = -1);
     // DIAGNOSTIC (TEMPORARY, NOT for upstream): E1 state-plane snapshot across the loan return
-    void tap_state_plane(int b, const char* tag);
+    void tap_state_plane(int b, const char* tag, int64_t positions);
     bool read_windows_ok(int64_t a, int64_t b) const;
     bool read_windows(QfnSession& self, const int64_t* ids, int64_t a, int64_t b, const basalt::model::PrefillRequest& r, std::string& e);
     bool round_begin(int running, std::string& e);

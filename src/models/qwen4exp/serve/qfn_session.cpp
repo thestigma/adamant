@@ -392,6 +392,7 @@ Result QfnSession::prefill_chunk(const basalt::model::PrefillRequest& r) {
     if (r.pos == 0 && !e_.zero_slot(b_, err)) return {Status::Error, err};
     if (!reading_ && !e_.drive.d.usage.empty() && e_.stages.empty()) e_.sp.route_hist_reset();   // counts this prompt's routing for the usage seed
     reading_ = true;
+    read_pos_ = r.pos + r.n_tokens;   // DIAGNOSTIC (E1, TEMPORARY): the live state rows after this part
     const int64_t stopped = e_.slot_read(b_, r, err, this);
     if (stopped == 0) return {};
     if (r.stop && r.stop()) return {};   // the engine ends a cancelled read
@@ -402,7 +403,7 @@ void QfnSession::end_prompt() {
     if (!reading_) return;
     reading_ = false;
     std::string err;
-    if (!e_.read_finish(b_, err)) basalt::log::warn("basalt serve", "the prompt path's buffers: %s", err.c_str());
+    if (!e_.read_finish(b_, err, read_pos_)) basalt::log::warn("basalt serve", "the prompt path's buffers: %s", err.c_str());
     // the prompt's pictures are read: the slot's text cells rotate by the shifted identity rows, and its range of the
     // image position table is the next picture read's
     if (!e_.mrope_host.empty()) (void) e_.vis_set(b_, e_.vis_slot[(size_t) b_].imgs, false, err);

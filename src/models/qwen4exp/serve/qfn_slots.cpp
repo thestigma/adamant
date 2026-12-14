@@ -468,32 +468,37 @@ bool QfnEngine::read_windows(QfnSession& self, const int64_t* ids, int64_t a, in
 // the loan return (QfnRead::finish refills the lent expert-cache slots). pre-refill NaN ->
 // the prefill engine left it; pre clean + post NaN -> the REFILL is the writer (H4); both
 // clean -> the first window itself made it (witness semantics, E5).
-void QfnEngine::tap_state_plane(int b, const char* tag) {
+void QfnEngine::tap_state_plane(int b, const char* tag, int64_t positions) {
     if (o.dump_tap.empty()) return;   // diagnostics gate: only with --dump-tap
     basalt::core::SessionState& u = stage_state(0, b);
     basalt::core::ConversationStateSizes z;
     std::string se;
-    if (!basalt::core::conversation_state_sizes(g, z, se)) return;
+    if (!basalt::core::conversation_state_sizes(g, u, z, se)) return;
     std::vector<float> host(z.gdn);
     if (basalt::core::device_copy(host.data(), u.gdn_state, z.gdn, cudaMemcpyDeviceToHost) != cudaSuccess) return;
-    int64_t nf = 0;
+    const int64_t n_gdn = g.n_gdn_layers();
+    const int64_t row = n_gdn > 0 ? (int64_t) (z.gdn / (size_t) n_gdn) : (int64_t) z.gdn;   // per-layer stride (gdn_alloc rows)
+    const int64_t live = positions < 0 ? (int64_t) z.gdn : std::min<int64_t>(positions * row, (int64_t) z.gdn);
+    int64_t nf = 0, nfl = 0, sent = 0, sentl = 0;
     double sos = 0;
-    int64_t sentinel = 0;   // E4: 0x41414141 = 12.0706482f
-    for (float f : host) {
-        if (!std::isfinite(f)) ++nf;
-        else { sos += (double) f * (double) f; if (f > 12.07f && f < 12.071f) ++sentinel; }
+    for (int64_t i = 0; i < (int64_t) z.gdn; ++i) {
+        const float f = host[i];
+        const bool is_sent = f > 12.07f && f < 12.071f;   // E4: 0x41414141
+        if (!std::isfinite(f)) { ++nf; if (i < live) ++nfl; }
+        else { sos += (double) f * (double) f; if (is_sent) { ++sent; if (i < live) ++sentl; } }
     }
-    basalt::log::info("tap", "read_finish %s b=%d gdn nonfinite=%lld/%zu sos=%e sentinel=%lld",
-                      tag, b, (long long) nf, host.size(), sos, (long long) sentinel);
+    basalt::log::info("tap", "read_finish %s b=%d gdn nonfinite=%lld/%zu sos=%e sentinel=%lld | LIVE(pos=%lld) nonfinite=%lld/%lld sentinel=%lld",
+                      tag, b, (long long) nf, host.size(), sos, (long long) sent,
+                      (long long) positions, (long long) nfl, (long long) live, (long long) sentl);
 }
 
-bool QfnEngine::read_finish(int b, std::string& e) {
+bool QfnEngine::read_finish(int b, std::string& e, int64_t positions) {
     reading_.erase(b);
     sp.set_ple_warm(nullptr, 0, 0, 0);
-    tap_state_plane(b, "pre-refill");
+    tap_state_plane(b, "pre-refill", positions);
     QfnRead rd(*this, nullptr, nullptr, 0);
     const bool ok = rd.finish(e);
-    tap_state_plane(b, "post-refill");
+    tap_state_plane(b, "post-refill", positions);
     sp.set_session(ss);
     for (auto& st : stages) st->sp.set_session(st->ss);
     if (mtp_on) mtp.set_ple_session(&ss);
