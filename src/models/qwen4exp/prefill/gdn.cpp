@@ -47,18 +47,11 @@ bool Prefill::Run::Chunk::gdn(const core::LayerView& v) {
     gdn_gates(m.ab, (const float*) wdt->data, (const float*) wsa->data, m.gate, m.beta, T, m.cs, (int) HV);
     const basalt::kernels::GdnGate act = g.gdn_gate_silu ? basalt::kernels::GdnGate::Silu : basalt::kernels::GdnGate::Sigmoid;
     const int64_t K = HV * g.ssm_state_size;
-    if (!g.native_dense) {
-        // the norm writes ssm_out's int8 activations into the bound plane
-        void* plane = m.gemm.i8_plane();
-        gdn_recurrence_bf16(state, conv, m.qkv, (const float*) wc->data, m.gate, m.beta, m.z, (const float*) wnm->data, EPS,
-                            m.gdn_work, m.y, T, m.cs, act, nullptr, nullptr, nullptr, nullptr, (int) HV, (int8_t*) plane,
-                            i8::plane_scales(plane, T, K));
-        // DIAGNOSTIC (round-11, TEMPORARY): the engine's own witness -- NaN census of THIS layer's
-        // state block + conv tail right after the recurrence kernel returns (stream-synced once per
-        // chunk, on the run's FIRST gdn layer: the earliest poisoned layer is the suspect).
-        if (getenv("ADAMANT_GDN_LAYER_WATCH")) {
-            static int seen = 0;
-            if (seen++ < 3 || gdn_index == 0) {
+    // DIAGNOSTIC (round-11b, TEMPORARY): witness BEFORE the native_dense branch -- census the
+    // state block + conv tail regardless of which recurrence variant runs (and log the flag).
+    if (getenv("ADAMANT_GDN_LAYER_WATCH")) {
+        static int seen = 0;
+        if (seen++ < 4) {
             cudaStreamSynchronize(m.cs);
             std::vector<float> blk(gdn_floats);
             cudaMemcpy(blk.data(), state, (size_t) gdn_floats * 4, cudaMemcpyDeviceToHost);
@@ -66,11 +59,17 @@ bool Prefill::Run::Chunk::gdn(const core::LayerView& v) {
             int64_t nfm = 0, nfc = 0;
             for (int64_t i = 0; i < gdn_floats; ++i)
                 if (!std::isfinite(blk[i])) { if (i < rec) ++nfm; else ++nfc; }
-            basalt::log::info("tap", "gdn-layer gi=%lld T=%lld p0=%lld c0=%lld state matrix-NaN=%lld/%lld conv-NaN=%lld/%lld",
-                              (long long) gdn_index, (long long) T, (long long) p0, (long long) c0,
+            basalt::log::info("tap", "gdn-layer gi=%lld T=%lld p0=%lld c0=%lld native_dense=%d state matrix-NaN=%lld/%lld conv-NaN=%lld/%lld",
+                              (long long) gdn_index, (long long) T, (long long) p0, (long long) c0, (int) g.native_dense,
                               (long long) nfm, (long long) rec, (long long) nfc, (long long) (gdn_floats - rec));
-            }
         }
+    }
+    if (!g.native_dense) {
+        // the norm writes ssm_out's int8 activations into the bound plane
+        void* plane = m.gemm.i8_plane();
+        gdn_recurrence_bf16(state, conv, m.qkv, (const float*) wc->data, m.gate, m.beta, m.z, (const float*) wnm->data, EPS,
+                            m.gdn_work, m.y, T, m.cs, act, nullptr, nullptr, nullptr, nullptr, (int) HV, (int8_t*) plane,
+                            i8::plane_scales(plane, T, K));
         if (!dense_proj(m.gemm, false, v, nullptr, T, {{"ssm_out.weight", wo, m.bo}}, err, i8::Epilogue::StoreBF16))
             return false;
     } else {
