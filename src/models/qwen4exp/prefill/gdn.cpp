@@ -1,4 +1,5 @@
 #include "run.hpp"
+#include "basalt/log.hpp"   // DIAGNOSTIC (round 13): the state-address printf
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
 #include "basalt/models/qwen4exp/decode/mtp.hpp"
 #include "basalt/models/qwen4exp/decode/layout.hpp"
@@ -17,6 +18,17 @@ bool Prefill::Run::Chunk::gdn(const core::LayerView& v) {
                           *wsa = need(v, "ssm_a", err);
     if (!wqkv || !wg || !wo || !wa || !wb || !wc || !wnm || !wdt || !wsa) return false;
     float* state = ss.gdn_state + (size_t) (gdn_index - ss.gdn_ord0) * gdn_floats;
+    // DIAGNOSTIC (TEMPORARY, round 13): the prefill-side state pointer layer 0's
+    // gdn_recurrence receives -- compare against the decode-side 'state addr decode'
+    // printf (record_gdn.cpp). Same address settles GLM's offset hypothesis (i).
+    if (gdn_index == ss.gdn_ord0) {
+        static bool once_prefill_state = false;
+        if (!once_prefill_state) {
+            once_prefill_state = true;
+            basalt::log::info("verify geom", "state addr prefill: gi=%lld ord0=%lld floats=%lld -> %p",
+                              (long long) gdn_index, (long long) ss.gdn_ord0, (long long) gdn_floats, (void*) state);
+        }
+    }
     float* conv = state + (uint64_t) g.ssm_state_size * g.ssm_v_heads * g.ssm_state_size;
     // qkv and z leave the product as BF16 rows (the int8 tensor cores' or, for native GGUF blocks, the FP16 product's)
     if (!dense_proj(m.gemm, g.native_dense, v, m.mixed_h, T, {{"attn_qkv.weight", wqkv, m.qkv}, {"attn_gate.weight", wg, m.z}},
@@ -41,6 +53,21 @@ bool Prefill::Run::Chunk::gdn(const core::LayerView& v) {
         gdn_recurrence_bf16(state, conv, m.qkv, (const float*) wc->data, m.gate, m.beta, m.z, (const float*) wnm->data, EPS,
                             m.gdn_work, m.y, T, m.cs, act, nullptr, nullptr, nullptr, nullptr, (int) HV, (int8_t*) plane,
                             i8::plane_scales(plane, T, K));
+        // DIAGNOSTIC (round-11, TEMPORARY): the engine's own witness -- NaN census of THIS layer's
+        // state block + conv tail right after the recurrence kernel returns (stream-synced once per
+        // chunk, on the run's FIRST gdn layer: the earliest poisoned layer is the suspect).
+        if (gdn_index == 0 && getenv("ADAMANT_GDN_LAYER_WATCH")) {
+            cudaStreamSynchronize(m.cs);
+            std::vector<float> blk(gdn_floats);
+            cudaMemcpy(blk.data(), state, (size_t) gdn_floats * 4, cudaMemcpyDeviceToHost);
+            const int64_t rec = (int64_t) g.ssm_state_size * g.ssm_v_heads * g.ssm_state_size;
+            int64_t nfm = 0, nfc = 0;
+            for (int64_t i = 0; i < gdn_floats; ++i)
+                if (!std::isfinite(blk[i])) { if (i < rec) ++nfm; else ++nfc; }
+            basalt::log::info("tap", "gdn-layer first T=%lld p0=%lld c0=%lld state matrix-NaN=%lld/%lld conv-NaN=%lld/%lld",
+                              (long long) T, (long long) p0, (long long) c0,
+                              (long long) nfm, (long long) rec, (long long) nfc, (long long) (gdn_floats - rec));
+        }
         if (!dense_proj(m.gemm, false, v, nullptr, T, {{"ssm_out.weight", wo, m.bo}}, err, i8::Epilogue::StoreBF16))
             return false;
     } else {
