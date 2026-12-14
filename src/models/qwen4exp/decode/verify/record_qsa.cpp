@@ -31,6 +31,18 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8) 
     // ======================= QSA =======================
     const int64_t qi = qsa_idx[(size_t) l];
     const QsaState& st = ss.qsa_states[qi];
+    // DIAGNOSTIC (TEMPORARY, NOT for commit): round-6 insurance printf -- the FIRST QSA call's
+    // pooled stride: the demotion of the stride class predicts stride == idx_dim (the solo
+    // view's :785/:989 carve). A stride of idx_dim*grp->layers would mean :720 (grouped
+    // elastic arena) fired -- stop and re-examine make_view in that case.
+    {
+        static bool s_once = false;
+        if (!s_once) { s_once = true;
+            basalt::log::info("verify geom", "IDX stride=%d idx_dim=%d pooled_rows=%lld l=%lld",
+                              (int) st.idx_pooled_stride, (int) shapes_of(g).idx_dim,
+                              (long long) st.idx_pooled_rows, (long long) l);
+        }
+    }
     const WeightRef *wik = need(v, "indexer.k_proj.weight", err), *wq = need(v, "attn_q.weight", err),
                     *wk = need(v, "attn_k.weight", err), *wv = need(v, "attn_v.weight", err),
                     *wo = need(v, "attn_output.weight", err), *wiq = need(v, "indexer.q_proj.weight", err),

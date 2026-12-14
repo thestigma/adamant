@@ -22,6 +22,10 @@ struct Options : CommonOptions {
     int ple_inflight = 256;   // the prompt path reads a chunk's rows at once, so the SSD stays busy
     double ple_delay_us = 0;           ///< fault injection: every row read completes no earlier than this
     std::string dump_residual;
+    /// DIAGNOSTIC (TEMPORARY, NOT for commit): the round-6 per-read tap file (see Verifier::set_dump_tap).
+    std::string dump_tap;
+    /// DIAGNOSTIC (TEMPORARY, NOT for commit): flush ceiling on the tap's window base (default 256).
+    int64_t tap_max_base = 256;
     /// The head input, `bb.mixed`.  It exists so the head can be SPLIT: steps 1-4 (the per-stream norm, the two
     /// bf16 projections and the stream mean) recompute cheaply in Python, and only the large GEMV does not.
     std::string dump_mixed;

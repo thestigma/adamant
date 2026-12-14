@@ -1,6 +1,7 @@
 #include "common.hpp"
 #include "record.hpp"
 #include "expert_plan.hpp"
+#include "basalt/core/diag.hpp"   // DIAGNOSTIC (TEMPORARY): exp_flag for the round-7 force_pair knob
 #include "basalt/models/qwen4exp/decode/verify.hpp"
 #include "basalt/kernels/gdn_window.hpp"
 #include "basalt/models/qwen4exp/kernels/dense_tc.hpp"
@@ -15,6 +16,16 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
     using namespace basalt::kernels;
     const int n = T;
     const GdnGate gate_act = g.gdn_gate_silu ? GdnGate::Silu : GdnGate::Sigmoid;
+    // DIAGNOSTIC (TEMPORARY, NOT for commit): round-6 insurance printf -- the FIRST GDN call's
+    // effective gate (the pack has no ssm.output_gate_activation key, so Sigmoid is expected;
+    // this proves every solo call site really receives it).
+    {
+        static bool s_once = false;
+        if (!s_once) { s_once = true;
+            basalt::log::info("verify geom", "gdn gate_act=%d gdn_gate_silu=%d l=%lld n=%d",
+                              (int) gate_act, (int) g.gdn_gate_silu, (long long) l, n);
+        }
+    }
     float* xm = v_.mixed_;
     // ======================= GDN =======================
     const WeightRef *wqkv = need(v, "attn_qkv.weight", err), *wg = need(v, "attn_gate.weight", err),
@@ -85,9 +96,20 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
     const bool pair_ok = kernels::dense_tc_pair_supported(wqkv->native_type, wg->native_type, (int) N) &&
                          ((uintptr_t) wqkv->native_data & 15) == 0 && ((uintptr_t) wg->native_data & 15) == 0;
     const int gdnf = ((!v_.batch_rec_ || pair_ok) && dec_gdn_rec_supported((int) N) && n <= kVerifySegMaxT) ? dec_gdnf_mode() : 0;
-    auto rec = [&](const DecRecArgs& ra) {
-        if (v_.batch_rec_) dec_gdn_rec_seg(ra, v_.segb_, (size_t) gi * gdn_floats, n, n, cs);
-        else dec_gdn_rec(ra, n, cs);
+    // DIAGNOSTIC (TEMPORARY, NOT for commit): round-7 Q3 step-1 -- force the two-launch pair
+    // (dec_gdn_rec_split writes ra.o=v_.y_, dec_gdn_rec_norm produces yq) on the solo arms:
+    // the sm_86 one-launch rec_kernel is the SPLIT body, whose a.o-null guard (gdn_window.cu
+    // :400/:432) plus `if constexpr (!SPLIT)` epilogue skip (:449) leave v_.xq_ untouched for
+    // out_proj. Default ON for this diagnostic build; exp_flag("gdn_split_norm", 0) restores.
+    static const bool force_pair = basalt::core::exp_flag("gdn_split_norm", 1) != 0;
+    auto rec = [&](const DecRecArgs& ra_in) {
+        if (v_.batch_rec_) { dec_gdn_rec_seg(ra_in, v_.segb_, (size_t) gi * gdn_floats, n, n, cs); return; }
+        if (force_pair && !ra_in.o) {
+            DecRecArgs ra = ra_in;
+            ra.o = v_.y_;                              // SPLIT writes a.o unconditionally when non-null
+            { PdlScope pr(pdl);        kernels::dec_gdn_rec_split(ra, n, cs); }
+            { PdlScope pn(pdl, true);  kernels::dec_gdn_rec_norm(ra, n, cs); }   // PLAIN: reads every rank's a.o
+        } else dec_gdn_rec(ra_in, n, cs);
     };
     const bool gdnf_ok = l - v_.lb_ >= 0 && (size_t) (l - v_.lb_) < v_.ev_join_.size() && v_.ev_join_[(size_t) (l - v_.lb_)] != nullptr;
     const bool gdnf_fork = gdnf >= 2 && v_.sh_cs_ != nullptr && v_.ev_fork_ != nullptr && gdnf_ok;
@@ -118,8 +140,22 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
         ra.gamma = (const float*) wnm->data; ra.h = hb; ra.gate = gate; ra.beta = beta; ra.yq = v_.xq_;
         ra.C = (int) C; ra.n_embd = (int) N; ra.h_k = (int) HK; ra.h_v = (int) HV; ra.eps = EPS; ra.gate_act = gate_act;
         {
+            // DIAGNOSTIC (TEMPORARY): round-7 witnesses at the l=0 gdn() seam -- xq_ hash
+            // BEFORE the recurrence launches, plus state/z sums-of-squares (the state slice's
+            // first 4096 floats; z_'s first 4096). Only layer 0 records.
+            if (l == 0 && v_.tap_witness_dev_ != nullptr) {
+                const int64_t wb = (int64_t) std::min<size_t>(4096, native_q8_1_bytes((int) ZV, n));
+                kernels::dec_gdn_tap_witness(v_.tap_witness_dev_, v_.xq_, wb, 0, cs);
+                kernels::dec_gdn_tap_witness(v_.tap_witness_dev_, state, 4096 * 4, 4, cs);
+                kernels::dec_gdn_tap_witness(v_.tap_witness_dev_, v_.z_, 4096 * 4, 3, cs);
+            }
             PdlScope pr(pdl);
             rec(ra);
+        }
+        if (l == 0 && v_.tap_witness_dev_ != nullptr) {   // AFTER: y_ and the post xq_ hash
+            kernels::dec_gdn_tap_witness(v_.tap_witness_dev_, v_.y_, 4096 * 4, 2, cs);
+            const int64_t wb = (int64_t) std::min<size_t>(4096, native_q8_1_bytes((int) ZV, n));
+            kernels::dec_gdn_tap_witness(v_.tap_witness_dev_, v_.xq_, wb, 1, cs);
         }
         stamp(l, 6);
         out_proj();

@@ -2,6 +2,7 @@
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
 #include "basalt/models/qwen4exp/decode/mtp.hpp"
 #include "basalt/core/progress.hpp"
+#include "basalt/log.hpp"
 #include "basalt/models/qwen4exp/decode/layout.hpp"
 #include "basalt/core/peer_experts.hpp"
 #include "basalt/core/diag.hpp"
@@ -13,6 +14,9 @@ using namespace detail;
 
 bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::string& err) {
     err.clear();
+    // DIAGNOSTIC (TEMPORARY, NOT for commit): the round-6 geometry printf -- the batched
+    // prefill path's entry (proves the >short_read part of a prompt goes prefill, not Verifier).
+    basalt::log::info("verify geom", "prefill n=%lld pos0=%lld", (long long) n, (long long) pos0);
     Run run(*this, tokens, n, pos0, err);
     return run.execute();
 }

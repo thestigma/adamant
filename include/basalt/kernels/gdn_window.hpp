@@ -133,4 +133,13 @@ struct GdnCommitLayers {
 /// From `blocks` persistent blocks (grid-stride); each loads its next item while the current one runs.
 void gdn_commit_layers(const GdnCommitLayers& a, void* stream, int blocks = 32, int max_n = 8);
 
+/// DIAGNOSTIC (TEMPORARY, NOT for commit): round-7 witness accumulator -- xor-hashes of
+/// xq_ before/after the GDN launches plus sums-of-squares of y_, z_, and the state slice.
+/// `which`: 0=xq_pre 1=xq_post 2=y 3=z 4=state (n_bytes/4 float words scanned).
+struct TapWitness { uint32_t xq_pre, xq_post; float y_sos, z_sos, state_sos; };
+void dec_gdn_tap_witness(TapWitness* w, const void* p, int64_t n_bytes, int which, void* stream);
+/// DIAGNOSTIC (TEMPORARY): zero the accumulator at the window's l=0 read0 seam, so each
+/// window's header carries that window's witness values (not an all-time fold).
+void dec_gdn_tap_witness_reset(TapWitness* w, void* stream);
+
 }  // namespace basalt::kernels

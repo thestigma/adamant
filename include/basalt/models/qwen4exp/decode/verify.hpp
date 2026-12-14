@@ -39,6 +39,7 @@
 #include <chrono>
 #include <map>
 #include <cstdint>
+#include <limits>   // DIAGNOSTIC (TEMPORARY): std::numeric_limits for the round-7 witness NaN sentinel
 #include <string>
 #include <vector>
 
@@ -391,6 +392,69 @@ public:
     int solo_set_count() const;
     /// The rate (GB/s) the staged copies reach while windows run: the device tail's staged share is planned for it.
     void set_staged_link(double gbps);
+    /// DIAGNOSTIC (TEMPORARY, NOT for commit): enable the commit-path residual dump at
+    /// `path` (plus .rs/.inj/.bo sidecars). Unlike the serve-side hook in
+    /// qfn_solo.cpp:solo_kept -- which fires only on decode windows, so every dump to date
+    /// starts at position 96 -- commit() is the single choke point every path funnels
+    /// through, so this also captures the prompt's buildup (positions 0..95).
+    void set_dump_residual(const std::string& path) { dump_res_path_ = path; }
+    /// DIAGNOSTIC (TEMPORARY, NOT for commit): enable the PER-WINDOW residual dump (the
+    /// prefill trajectory, positions 0..95, which commit() never exposes).
+    void set_dump_windows(const std::string& path) { dump_win_path_ = path; }
+    /// DIAGNOSTIC (TEMPORARY, NOT for commit): dump the just-finished window's final rows
+    /// when the per-window dump is enabled; a no-op otherwise.
+    void dump_windows(int rows, int64_t pos0) { if (!dump_win_path_.empty()) dump_rows(dump_win_path_, rows, pos0); }
+    /// DIAGNOSTIC (TEMPORARY, NOT for commit): the RUNG-0 per-read tap (round 6). Enables a
+    /// pinned host arena recorded INSIDE the captured window graphs (cudaMemcpyAsync D2H
+    /// replays per window); run_end() writes the arena to `path` after the cs_ sync, tagged
+    /// (window_id, base, T, layer, half, phase). Phases: 0 seed (emb_, R_) / 1 read0 (R_, rs_,
+    /// inj_, lo_, mixed_) / 2 mixer (bo_) / 3 read1 (R_, rs_, inj2_, lo_, mixed_). Layers 0-1
+    /// only (the l <= 1 gate at the tap sites); every window is recorded (a captured graph
+    /// cannot branch on `base`) -- filter base in {0,...} offline.
+    void set_dump_tap(const std::string& path) {
+        dump_tap_path_ = path;
+        if (tap_host_ == nullptr && max_t_ > 0 && g_ != nullptr) {
+            const int64_t T = max_t_, N = g_->n_embd, HC = g_->hc, LR = g_->hc_lr;
+            tap_stride_ = (int) (T * (HC * N + N + 3 * HC + LR + N));
+            // slots: 0 unused (kept for header symmetry), 1 = seed, 2..9 = layer*4+phase
+            // Mapped|Portable: the in-graph copy_from_mapped kernel WRITES this buffer from
+            // device code (the engine's own mapped arenas use exactly these flags,
+            // expert_source.cpp:962) -- a Default-alloc pinned pointer is an illegal access
+            // mid-window (round 7: the engine died after ~69 windows, pristine before its
+            // first flush -> 0-byte tap.bin).
+            if (cudaHostAlloc((void**) &tap_host_, (size_t) (1 + 2 * 4) * tap_stride_ * 4,
+                              cudaHostAllocMapped | cudaHostAllocPortable) != cudaSuccess) {
+                tap_host_ = nullptr;
+                dump_tap_path_.clear();
+            } else {
+                // DIAGNOSTIC (TEMPORARY): drop any window graphs captured before the arena
+                // existed (they hold no tap nodes). A no-op at the startup hook -- parity
+                // with the control tree, whose request-time hook can race the first window.
+                for (int t = 0; t < 9; ++t) {
+                    if (exec_[t]) { cudaGraphExecDestroy(exec_[t]); exec_[t] = nullptr; stale_[t] = false; }
+                    if (exec_nr_[t]) { cudaGraphExecDestroy(exec_nr_[t]); exec_nr_[t] = nullptr; stale_nr_[t] = false; }
+                }
+                // DIAGNOSTIC (TEMPORARY): the round-7 witness accumulator (zero-initialized once;
+                // the xor/sos kernels accumulate monotonically, and each window's header stores
+                // the all-time value -- the hashes are stable while xq_ stays unchanged).
+                if (tap_witness_dev_ == nullptr &&
+                    cudaMalloc((void**) &tap_witness_dev_, sizeof(basalt::kernels::TapWitness)) == cudaSuccess)
+                    cudaMemset(tap_witness_dev_, 0, sizeof(basalt::kernels::TapWitness));
+            }
+        }
+    }
+    /// DIAGNOSTIC (TEMPORARY): flush only windows whose base <= this (the 3837-token warmup
+    /// runs ~1900 prefill windows in-process; the probe's p05 windows sit at base <= 87).
+    void set_tap_max_base(int64_t b) { tap_max_base_ = b; }
+    /// DIAGNOSTIC (TEMPORARY): live scalar witnesses stamped into the flush header at the
+    /// layer-0 gdn() seam (round 7: rms(xq_) pre/post, rms(y_), rms(z_), rms(state)).
+    void tap_witness(float xq_pre, float xq_post, float y, float z, float state) {
+        if (tap_witness_pending_) { tap_w_xq_pre_ = xq_pre; tap_w_xq_post_ = xq_post;
+                                    tap_w_y_ = y; tap_w_z_ = z; tap_w_state_ = state;
+                                    tap_witness_pending_ = false; }
+    }
+    /// DIAGNOSTIC (TEMPORARY): true when the tap arena must be filled this window.
+    bool tap_on() const { return tap_host_ != nullptr; }
     /// The last batch window's staged-copy stamps (ns, two a layer: start, end; 0: no copy that layer); false before any.
     bool link_stamps(std::vector<unsigned long long>& out);
 
@@ -434,6 +498,18 @@ public:
     /// Token t's residual after the last layer, (hc, n_embd) on the device, valid until the next `run`.
     const float* final_R(int t) const;
     const float* final_R_all() const { return next_ ? next_->final_R_all() : R_; }
+    /// DIAGNOSTIC (TEMPORARY): the per-(token, stream) rsqrt factors, HC floats per token
+    /// on the device. Chases next_ IDENTICALLY to final_R_all() so R and rs always come
+    /// from the same stage -- a mismatched stage would fake a scale difference.
+    const float* rs_all() const { return next_ ? next_->rs_all() : rs_; }
+    /// DIAGNOSTIC (TEMPORARY): the per-stream inject values that set each lane's gate
+    /// (gate = 2*sigmoid(inj/HC)). Chases next_ like final_R_all()/rs_all() so all three
+    /// buffers always come from the same stage.
+    const float* inj_all() const { return next_ ? next_->inj_all() : inj_; }
+    const float* inj2_all() const { return next_ ? next_->inj2_all() : inj2_; }
+    /// DIAGNOSTIC (TEMPORARY): the stream-SHARED value each lane's gate multiplies into
+    /// the residual (R += bo * gate_c). Chases next_ like the other *_all() accessors.
+    const float* bo_all() const { return next_ ? next_->bo_all() : bo_; }
 
     /// The GPU plan the pool writes each layer (VRAM hits + the PCIe share of the misses); give it to the
     /// dispatch (`ExpertDispatch::plan`) before the first `run`.
@@ -736,6 +812,38 @@ private:
     int fin_blocks_ = 0;
     int mid_max_t_ = 4;
     bool gdn_in_place_ = true;   // a one-row window's mid chain writes the GDN state in place (--exp gdn_in_place=0: the commit replays it)
+    // DIAGNOSTIC (TEMPORARY, NOT for commit): a commit-path residual dump. The serve-side hook
+    // lives in qfn_solo.cpp:solo_kept, so it only fires on DECODE windows -- which is why every
+    // dump so far starts at position 96 and the prompt's buildup (0..95) has never been seen.
+    // commit() is the single choke point every path funnels through (commit_defer -> commit,
+    // commit_flush -> commit, and the pristine prompt's ver.commit(T, e)), and stage_commit
+    // proves the Verifier knows absolute positions itself (h_commit_[2 + t] = last_pos0_ + t),
+    // so rows here carry real positions. Same record layout as the serve hook:
+    // {slot, position, hc, n_embd} + HCN float32, with .rs/.inj/.bo sidecars.
+    std::string dump_res_path_;
+    /// DIAGNOSTIC (TEMPORARY, NOT for commit): a second path for the PER-WINDOW dump, which
+    /// fires at the end of EVERY solo window -- including the prefill windows at pos 0, 8,
+    /// 16, ... that commit() never sees. R_ holds the window's final rows only until the
+    /// next run() overwrites them, so this is the sole route to positions 0..95.
+    std::string dump_win_path_;
+    /// DIAGNOSTIC (TEMPORARY, NOT for commit): the RUNG-0 tap file + pinned arena (see set_dump_tap).
+    std::string dump_tap_path_;
+    float* tap_host_ = nullptr;                 ///< pinned arena: (1 + 2 * 4) slots of tap_stride_ floats
+    int tap_stride_ = 0;                        ///< floats per slot: T*(HC*N + N + 4*HC + HC*hc_lr)
+    int tap_id_ = 0;                            ///< the window's ordinal this process (incremented at run_end)
+    int64_t tap_max_base_ = 256;                ///< DIAGNOSTIC (TEMPORARY): flush ceiling on last_pos0_
+    bool tap_weights_done_ = false;             ///< DIAGNOSTIC (TEMPORARY): the one-shot weight dump flag
+    /// DIAGNOSTIC (TEMPORARY): round-7 header witnesses [21..25]; set by the l=0 gdn() seam.
+    float tap_w_xq_pre_ = 0.f, tap_w_xq_post_ = 0.f, tap_w_y_ = 0.f, tap_w_z_ = 0.f, tap_w_state_ = 0.f;
+    bool tap_witness_pending_ = false;          ///< armed at the phase-1 tap, read at the phase-2 tap
+    basalt::kernels::TapWitness* tap_witness_dev_ = nullptr;   ///< the device accumulator (cudaMalloc'd once)
+    /// DIAGNOSTIC (TEMPORARY): record one phase of one layer into the arena slot (a no-op when off).
+    /// Declared here, defined in execution.cpp; called from WindowRecorder (a friend).
+    /// T is the RECORDER's window rows -- capture() runs before the first stage_inputs() of a
+    /// fresh T sets last_t_, so reading last_t_ inside tap() captured zero-length copies
+    /// (rounds 5-8's all-zero arena).
+    void tap(int layer, int half, int phase, int T);
+    void dump_rows(const std::string& path, int rows, int64_t pos0);
     bool mid_rec_flags_ = false;   // --exp mid_rec_flags=1: the mid chain's rec heads wait on per-tile flags
     // Lazy GDN layers (lazy_on): the commit graph and the finisher take only the first GDN layer; the later ones are
     // committed inside the next solo window, on lz_s_ from the previous layer's FFN read (that layer's own items and,

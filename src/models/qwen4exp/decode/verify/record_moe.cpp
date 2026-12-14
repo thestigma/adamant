@@ -303,6 +303,18 @@ bool Verifier::WindowRecorder::post(int64_t l) {
         // a one-token step: the next layer's first read forms it (flush_comb when that read does not apply it); a
         // wide window keeps the kernel, whose work the read would repeat per token
         comb_def = true;
+        // DIAGNOSTIC (TEMPORARY, not for commit): count the deferred-combine arms. This is
+        // GLM round-4 suspect (a): when comb_def folds the combine into the NEXT layer's
+        // first read, v_.bo_ may no longer be the tensor that feeds R. It arms for
+        // n==1 && dec_hc && K<=16 -- i.e. exactly this lane (--spec 0, T=1, K=10).
+        {
+            static int s_comb_fires = 0;
+            if (s_comb_fires < 3) {
+                ++s_comb_fires;
+                basalt::log::info("basalt verify", "TRACE comb_def: armed l=%d T=%d K=%d le=%d",
+                                  l, T, K, (int) v_.le_);
+            }
+        }
     } else if (n > 1) {   // one launch for the window's rows
         try {
             native_moe_combine_multi(v_.parts_, v_.w_, v_.shared_, v_.bo_, N, K, n, cs);

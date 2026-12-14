@@ -1134,6 +1134,20 @@ void r_narrow(uint16_t* R, int64_t n, void* stream) {
 template <int KT>
 static bool route_k(const float* logits, int32_t* ids, float* weights, int64_t T, int64_t n_expert, void* stream, bool norm) {
     const unsigned blocks = (unsigned) ((T + 7) / 8);
+    // DIAGNOSTIC (TEMPORARY, NOT for commit): the prefill router's normalization. The move
+    // commit 484761c9 made an unconditional `selected / selected_sum` conditional on the
+    // NEW g.norm_topk flag (layout.hpp:66, default true; meta.hpp:106 only overrides when the
+    // pack states qwen4exp.expert_weights_norm -- and the pristine tree has no such symbol).
+    // Unnormalized top-10 weights would scale the FFN output by a constant factor every
+    // layer: finite, deterministic, degrading each layer -- our signature.
+    {
+        static bool s_route_trace = false;
+        if (!s_route_trace) {
+            s_route_trace = true;
+            basalt::log::info("basalt prefill", "TRACE route: n_expert=%d norm=%d T=%d",
+                              (int) n_expert, (int) norm, (int) T);
+        }
+    }
     if (n_expert == 512 && norm) route_kernel<16, KT, true><<<blocks, 256, 0, (cudaStream_t) stream>>>(logits, ids, weights, T);
     else if (n_expert == 512) route_kernel<16, KT, false><<<blocks, 256, 0, (cudaStream_t) stream>>>(logits, ids, weights, T);
     else if (n_expert == 256 && norm) route_kernel<8, KT, true><<<blocks, 256, 0, (cudaStream_t) stream>>>(logits, ids, weights, T);

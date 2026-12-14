@@ -65,6 +65,23 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
     // already applied it)
     bool pending = l > 0 && !cvec().covers(l - 1);
     if (comb_def && !(dec_hc && pending && !(l == 1 && ple_on))) flush_comb();
+    // DIAGNOSTIC (TEMPORARY, not for commit): one-shot path trace. Settles empirically
+    // which hyper-connection read actually serves this pack on sm_86 (GLM round-4 Q4):
+    // dec_hc true => the verify windows run hc_fused_read_tile and never reach
+    // fused_gr_read*/gr_read, i.e. hc8_gr is off the failing path.
+    {
+        static bool s_trace_once = false;
+        if (!s_trace_once) {
+            s_trace_once = true;
+            basalt::log::info("basalt verify",
+                "TRACE path: dec_hc=%d fused_supported=%d shape_flash=%d shape_index=%d is_kA3b=%d gdn_in_place=%d comb_def=%d T=%d l=%d",
+                (int) dec_hc, (int) kernels::hc_fused_supported(),
+                (int) basalt::models::qwen4exp::shape_is_flash(),
+                (int) basalt::models::qwen4exp::shape_index(),
+                (int) (basalt::models::qwen4exp::shape_index() == basalt::models::qwen4exp::kA3bShape),
+                (int) v_.gdn_in_place_, (int) comb_def, T, l);
+        }
+    }
     if (l == 1 && ple_on) {
         if (!ple_side && v_.ple_dev_ != nullptr && !v_.batch_rec_) {   // --exp ple_dev: no host rows to wait for
             ple_dev_gather(*v_.ple_dev_, v_.tok_, v_.m_pprev_, (int) T, v_.ple_, cs);
@@ -146,6 +163,20 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
             h.i8_down = (const int8_t*) wd[half]->i8;
             h.i8_up = (const int8_t*) wu[half]->i8;
         }
+        // DIAGNOSTIC (TEMPORARY, not for commit): is the pack's int8-row weight form
+        // actually active? GLM round-4 lists "the i8-row form with mis-loaded scales" as
+        // suspect (c); this names it empirically. First two calls = layer 0, half 0/1.
+        {
+            static int s_i8_trace = 0;
+            if (s_i8_trace < 2) {
+                ++s_i8_trace;
+                basalt::log::info("basalt verify",
+                    "TRACE i8: half=%d wd_i8=%d wu_i8=%d after_both=%d i8_active=%d q8_rows=%d",
+                    half, (int) (wd[half]->i8 != nullptr), (int) (wu[half]->i8 != nullptr),
+                    (int) (after(wd[half]) && after(wu[half])), (int) (h.i8_down != nullptr),
+                    (int) hc_fused_q8_rows_ok());
+            }
+        }
         return h;
     };
     const bool read_q8 = dec_hc && hc_fused_q8_rows_ok();
@@ -196,6 +227,9 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
                 }
             }
             hc_fused_read(h, cs);
+            // DIAGNOSTIC (TEMPORARY, NOT for commit): round-6 tap phase 1 -- layer l's half-0
+            // (attn) read outputs: R_, rs_, inj_, lo_, mixed_ (l <= 1 gated inside tap()).
+            v_.tap((int) l, 0, 1, T);
         } else {
             gr_read_group(0, pending, v_.inj2_, v_.inj_);
         }
@@ -279,6 +313,9 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
         dec_moe_mix_combine(v_.dm_->m_w + 52, (uint32_t) (l - v_.lb_ + 1), v_.gs_m_part_, v_.bo_, n * (int) N, cs);
     else if (gs_ring)
         dec_moe_mix_wait(v_.dm_->m_w + 52, (uint32_t) (l - v_.lb_ + 1), cs);
+    // DIAGNOSTIC (TEMPORARY, NOT for commit): round-6 tap phase 2 -- layer l's mixer output
+    // bo_ (GDN or QSA, whichever ran): the post-mixer divergence line of the readout table.
+    v_.tap((int) l, 0, 2, T);
     if (ple_side && l == 0 && !ple_fork()) return false;   // after layer 0's middle: before layer 1's join
     stamp(l, 16);
     bool routed = false;   // the fused read ran the router too
@@ -334,6 +371,9 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
                 hc_pf_next(h, nv.get("hc_attn_down.weight"), nv.get("hc_attn_up.weight"));
             }
             hc_fused_read(h, cs);
+            // DIAGNOSTIC (TEMPORARY, NOT for commit): round-6 tap phase 3 -- layer l's half-1
+            // (ffn) read outputs: R_, rs_, inj2_ (the read-2 inject), lo_, mixed_.
+            v_.tap((int) l, 1, 3, T);
         } else {
             gr_read_group(1, true, v_.inj_, v_.inj2_);
         }

@@ -2,6 +2,8 @@
 // one conversation's windows run on the verifier's solo path, its kept rows commit at once, and the draft layer drafts from
 // the window's rows, all behind the same session hooks as a slot.
 #include "basalt/kernels/logprobs.hpp"
+#include <cstdio>   // DIAGNOSTIC: std::fopen/fwrite for the per-token serve dump
+#include <vector>   // DIAGNOSTIC: the host-staging buffer for device_copy
 #include "basalt/core/device_copy.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
@@ -158,6 +160,86 @@ Result QfnEngine::solo_window(int b, const basalt::model::DecodeRequest& r) {
 Result QfnEngine::solo_kept(int keep) {
     std::string e;
     solo_kept_ = keep;
+    // DIAGNOSTIC (TEMPORARY, NOT for commit): per-token final-residual dumps on the SERVE
+    // path. --dump-residual is otherwise written ONLY by one-shot generate
+    // (load/decode.cpp:365 -> measure/dump_set.cpp:46-69: the LAST position, no header,
+    // no token index). Under --serve it parsed fine and wrote NOTHING (dispatch.cpp:148-229
+    // returns serve::run(), never reaching the generate branch).
+    // final_R(t) does NOT chase next_ (lifecycle.cpp:447 returns R_ + t*HCN) while
+    // final_R_all() does (verify.hpp:436), so rows are indexed off final_R_all() using the
+    // HCN = g.hc * g.n_embd convention of qfn_session.cpp:245. The {slot, position, hc,
+    // n_embd} header makes two builds diffable PER TOKEN -- the 'first diverging stage'
+    // primitive the generate-only dump cannot provide.
+    if (!o.dump_residual.empty()) {
+        const int64_t HCN = (int64_t) g.hc * g.n_embd;
+        const float* Rd = ver.final_R_all();
+        // R_ is carved from a cudaMalloc ARENA (decode/verify/lifecycle.cpp:300) -- a DEVICE
+        // pointer. Dereferencing it from the host (std::fwrite(Rd + ...)) faulted with
+        // EXCEPTION_ACCESS_VIOLATION (read from 0xD76A03500) at pp=101/tg=0, exactly the
+        // failure the pristine-tree forensics warned about; the engine's own generate path
+        // stages via device_copy (measure/dump_set.cpp:48), so do the same.
+        // R_ is sized max_t * HC * N (lifecycle.cpp:249), so rows are bounded by solo_T_,
+        // NOT keep (the prompt window's keep=101 would read past it).
+        const int rows = solo_T_ < keep ? solo_T_ : keep;
+        if (Rd != nullptr && rows > 0) {
+            std::vector<float> host((size_t) HCN);
+            std::vector<float> host_rs((size_t) g.hc);
+            std::vector<float> host_inj((size_t) g.hc), host_inj2((size_t) g.hc);
+            std::vector<float> host_bo((size_t) g.n_embd);   // SEPARATE from host(): sharing it
+                                                              // would let R's copy overwrite bo
+            const float* Rs = ver.rs_all();   // same next_ chain as final_R_all()
+            const float* Ij = ver.inj_all();
+            const float* Ij2 = ver.inj2_all();
+            const float* Bo = ver.bo_all();
+            const std::string rs_path = o.dump_residual + ".rs";
+            const std::string inj_path = o.dump_residual + ".inj";
+            const std::string bo_path = o.dump_residual + ".bo";
+            if (FILE* f = std::fopen(o.dump_residual.c_str(), "ab")) {
+                FILE* rf = std::fopen(rs_path.c_str(), "ab");
+                FILE* jf = std::fopen(inj_path.c_str(), "ab");
+                FILE* bf = std::fopen(bo_path.c_str(), "ab");
+                for (int i = 0; i < rows; ++i) {
+                    if (basalt::core::device_copy(host_rs.data(), Rs + (size_t) i * (size_t) g.hc,
+                                                  (size_t) g.hc * sizeof(float),
+                                                  cudaMemcpyDeviceToHost) != cudaSuccess ||
+                        basalt::core::device_copy(host_inj.data(), Ij + (size_t) i * (size_t) g.hc,
+                                                  (size_t) g.hc * sizeof(float),
+                                                  cudaMemcpyDeviceToHost) != cudaSuccess ||
+                        basalt::core::device_copy(host_inj2.data(), Ij2 + (size_t) i * (size_t) g.hc,
+                                                  (size_t) g.hc * sizeof(float),
+                                                  cudaMemcpyDeviceToHost) != cudaSuccess ||
+                        basalt::core::device_copy(host_bo.data(), Bo + (size_t) i * (size_t) g.n_embd,
+                                                  (size_t) g.n_embd * sizeof(float),
+                                                  cudaMemcpyDeviceToHost) != cudaSuccess ||
+                        basalt::core::device_copy(host.data(), Rd + (size_t) i * (size_t) HCN,
+                                                  (size_t) HCN * sizeof(float),
+                                                  cudaMemcpyDeviceToHost) != cudaSuccess)
+                        break;   // a failed row writes neither: size%stride checks catch truncation
+                    const int32_t h[4] = {0, (int32_t) (solo_pos_ + i), (int32_t) g.hc, (int32_t) g.n_embd};
+                    std::fwrite(h, sizeof h, 1, f);
+                    std::fwrite(host.data(), sizeof(float), (size_t) HCN, f);
+                    if (rf != nullptr) {   // {slot, position, hc} + hc float32
+                        const int32_t rh[3] = {h[0], h[1], h[2]};
+                        std::fwrite(rh, sizeof rh, 1, rf);
+                        std::fwrite(host_rs.data(), sizeof(float), (size_t) g.hc, rf);
+                    }
+                    if (jf != nullptr) {   // {slot, position, hc, n_embd} + hc + hc float32
+                        std::fwrite(h, sizeof h, 1, jf);
+                        std::fwrite(host_inj.data(), sizeof(float), (size_t) g.hc, jf);
+                        std::fwrite(host_inj2.data(), sizeof(float), (size_t) g.hc, jf);
+                    }
+                    if (bf != nullptr) {   // {slot, position, hc, n_embd} + n_embd float32
+                        std::fwrite(h, sizeof h, 1, bf);
+                        std::fwrite(host_bo.data(), sizeof(float), (size_t) g.n_embd, bf);
+                    }
+                }
+                std::fclose(f);
+                if (rf != nullptr) std::fclose(rf);
+                if (jf != nullptr) std::fclose(jf);
+                if (bf != nullptr) std::fclose(bf);
+            }
+        }
+    }
     if (solo_T_ > 1 && solo_own_) solo_cum_.observe(solo_conf_, solo_T_ - 1, keep - 1);
     if (solo_rule_on_) solo_rule_.observe(solo_own_ ? solo_T_ - 1 : 0, solo_own_ ? keep - 1 : 0);
     if (solo_rule_on_ && solo_rule_.use_top1 && solo_T_ == 1) {   // a window without drafts: the target's confidence

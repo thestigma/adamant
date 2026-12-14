@@ -112,6 +112,10 @@ bool Verifier::WindowRecorder::inputs() {
                              row_codes, row_groups, v_.emb_, cs);
         broadcast_streams(v_.emb_, v_.R_, N, (int) HC, T, cs);
     }
+    // DIAGNOSTIC (TEMPORARY, NOT for commit): round-6 tap phase 0 -- the post-broadcast seed
+    // (emb_ + R_, rows 0..T-1): the cross-tree frame-alignment check and the analytic
+    // bootstrap's input (rs_c = 1/rms(emb), lane-identical by construction).
+    if (v_.lb_ == 0) v_.tap(0, 0, 0, T);
 
     // per-layer state indices (GDN and QSA layers are numbered separately)
     gdn_idx.assign((size_t) g.n_layers, -1);

@@ -1,4 +1,5 @@
 #include "basalt/core/device_copy.hpp"
+#include "basalt/kernels/elementwise.hpp"   // DIAGNOSTIC (TEMPORARY): copy_from_mapped for the in-graph tap
 #include "basalt/core/diag.hpp"
 #include "common.hpp"
 #include "basalt/models/qwen4exp/kernels/q80_vhead.hpp"
@@ -55,6 +56,10 @@ void Verifier::stage_inputs(int T, const int32_t* tokens, int64_t pos0) {
     last_pos0_ = pos0;
     for (int t = 0; t < T; ++t) last_tokens_[t] = tokens[t];
     staged_ = true;
+    // DIAGNOSTIC (TEMPORARY, NOT for commit): the round-6 geometry printf -- every window's
+    // (base, T) with the live max_t_/solo_max_t, both trees, one line per run().
+    basalt::log::info("verify geom", "stage base=%lld T=%d max_t=%d solo_max=%d", (long long) pos0, T,
+                      max_t_, solo_max_t());
 }
 
 // One window through every stage: all of them launch first (a later stage's graph waits on the hand-off flag its
@@ -97,6 +102,12 @@ bool Verifier::run(int T, const int32_t* tokens, int64_t pos0, PoolMultiFn pool,
         }
         u = v->next_user_;
     }
+    // DIAGNOSTIC (TEMPORARY, NOT for commit): the PER-WINDOW trajectory. run() is the true
+    // per-window choke point on both trees, so this captures every window -- including the
+    // prefill windows at pos 0, 8, 16, ... that never reach commit(), which is why every
+    // dump to date started at position 96. R_ holds this window's final rows until the next
+    // run() overwrites them.
+    if (!dump_win_path_.empty()) dump_rows(dump_win_path_, T, pos0);
     return true;
 }
 
@@ -409,6 +420,50 @@ bool Verifier::ar_plan_intact(std::string& err) {
     return false;
 }
 
+// DIAGNOSTIC (TEMPORARY, NOT for commit): the round-6 per-read tap. Records one phase of one
+// layer of the CURRENT window into the pinned arena; the D2H copies are recorded inside the
+// captured graph (fixed pointers, so every replay refreshes the arena). Slot layout per phase:
+//   R [T*HC*N] | bo-or-emb [T*N] | rs [T*HC] | inj [T*HC] | inj2 [T*HC] | lo [T*hc_lr] | mixed [T*N]
+// Phase 0 fills emb (the broadcast seed's source) + R; phase 2 fills bo only (+R for scale).
+// The per-record tags (window_id, base, T, layer, half, phase, geometry) are written by
+// run_end()'s flush header, which mirrors the arena's fixed slot order.
+void Verifier::tap(int layer, int half, int phase, int T) {
+    using namespace basalt::kernels;   // copy_from_mapped (elementwise.hpp:104)
+    if (tap_host_ == nullptr || layer > 1) return;
+    const ModelGeometry& g = *g_;
+    const int64_t N = g.n_embd, HC = g.hc, LR = g.hc_lr;
+    const int64_t RN = (int64_t) T * HC * N;
+    const int64_t slot = 1 + (int64_t) layer * 4 + phase;   // slot 0: the seed (phase 0)
+    float* d = tap_host_ + slot * (int64_t) tap_stride_;
+    // DIAGNOSTIC (TEMPORARY): round-7 witness arming -- the l=0 read0 seam opens the window's
+    // witness slot (NaN = 'never set'); the l=0 mixer seam brings the device accumulator
+    // (xq_ xor-hashes + y_/z_/state sums-of-squares) into the arena's tail via the proven
+    // in-graph copy_from_mapped. The header stores the raw bit patterns.
+    if (layer == 0 && phase == 1) {
+        tap_witness_pending_ = true;
+        tap_w_xq_pre_ = tap_w_xq_post_ = tap_w_y_ = tap_w_z_ = tap_w_state_ = std::numeric_limits<float>::quiet_NaN();
+        if (tap_witness_dev_ != nullptr) basalt::kernels::dec_gdn_tap_witness_reset(tap_witness_dev_, cs_);
+    }
+    // DIAGNOSTIC (TEMPORARY): the round-6 in-graph cudaMemcpyAsync D2H proved dead on replay
+    // (round 5/6: recorded memset + memcpys leave the pinned arena zero), so the taps use
+    // copy_from_mapped -- the same float4 kernel the hand-off uses to write pinned host
+    // inside the captured graph (record.cpp:52), i.e. the proven in-graph host-write path.
+    copy_from_mapped(d, R_, RN, cs_);
+    if (phase == 2) {
+        copy_from_mapped(d + RN, bo_, (int64_t) T * N, cs_);
+    } else if (phase == 0) {
+        copy_from_mapped(d + RN, emb_, (int64_t) T * N, cs_);
+    }
+    if (phase >= 1) {
+        float* p = d + RN + T * N;
+        copy_from_mapped(p, rs_, (int64_t) T * HC, cs_); p += T * HC;
+        copy_from_mapped(p, phase == 3 ? inj2_ : inj_, (int64_t) T * HC, cs_); p += T * HC;
+        copy_from_mapped(p, phase == 3 ? inj_ : inj2_, (int64_t) T * HC, cs_); p += T * HC;
+        copy_from_mapped(p, lo_, (int64_t) T * LR, cs_); p += T * LR;
+        copy_from_mapped(p, mixed_, (int64_t) T * N, cs_);
+    }
+}
+
 // The window's end: the GPU's finish, the profile, and on the last stage the head's picks.
 bool Verifier::run_end(int32_t* out, std::string& err) {
     using namespace basalt::kernels;
@@ -436,6 +491,103 @@ bool Verifier::run_end(int32_t* out, std::string& err) {
         return false;
     }
     if (se != cudaSuccess) { err = std::string("verify: ") + cudaGetErrorString(se); return false; }
+    // DIAGNOSTIC (TEMPORARY, NOT for commit): the round-6 tap flush -- the arena the graph
+    // refreshed during this window is appended to the tap file after the cs_ sync (the true
+    // choke point on both trees). One header + the fixed slot array per window; parse
+    // window_id/base offline. Header int32s:
+    //   [0] magic  [1] window_id  [2] (int32)base  [3] T  [4] layer_count(2)  [5] phases(4)
+    //   [6] stride floats  [7] n_embd  [8] hc  [9] hc_lr  [10] max_t_  [11] solo_max_t()
+    //   [12] ar_on()  [13] gdn_gate_silu  [14] idx_pooled_stride  [15] idx_dim
+    //   [16] tap_max_base_ (the flush ceiling in force)  [17..19] reserved
+    //   [20] finiteness: count of non-finite floats over the whole arena (host-checked)
+    if (tap_host_ != nullptr && !dump_tap_path_.empty()) {
+        const ModelGeometry& g = *g_;
+        const int T = last_t_;
+        int64_t bad = 0;
+        const int64_t total = (int64_t) (1 + 2 * 4) * tap_stride_;
+        // The 3837-token warmup runs ~1900 prefill windows in the same process; the
+        // analysis only needs the probe's windows (base <= tap_max_base_, default 256),
+        // so skip the flush beyond the ceiling (the arena stays valid; the next
+        // in-range window rewrites it).
+        if (last_pos0_ > tap_max_base_) { ++tap_id_; }
+        else {
+        // DIAGNOSTIC (TEMPORARY): the round-7 witness — a LIVE D2H of the device accumulator
+        // after the cs_ sync (the weights dump's proven mechanism, not an in-graph node).
+        if (tap_witness_pending_ && tap_witness_dev_ != nullptr) {
+            basalt::kernels::TapWitness tw{};
+            if (cudaMemcpy(&tw, tap_witness_dev_, sizeof tw, cudaMemcpyDeviceToHost) == cudaSuccess) {
+                tap_w_xq_pre_ = *(const float*) &tw.xq_pre; tap_w_xq_post_ = *(const float*) &tw.xq_post;
+                tap_w_y_ = tw.y_sos; tap_w_z_ = tw.z_sos; tap_w_state_ = tw.state_sos;
+            }
+            tap_witness_pending_ = false;
+        }
+        for (int64_t i = 0; i < total; ++i) {
+            const uint32_t u = (uint32_t) tap_host_[i];
+            if (((u >> 23) & 0xFF) == 0xFF && (u & 0x7FFFFFu) != 0) ++bad;   // inf/nan exponent mask
+        }
+        const int32_t h[26] = {0x54415031, tap_id_, (int32_t) last_pos0_, T, 2, 4, tap_stride_,
+                               (int32_t) g.n_embd, (int32_t) g.hc, (int32_t) g.hc_lr, max_t_, solo_max_t(),
+                               (int32_t) ar_on(), (int32_t) g.gdn_gate_silu,
+                               (int32_t) ss_->qsa_states[ss_->qsa_primary()].idx_pooled_stride,
+                               (int32_t) g.idx_key_dim, (int32_t) tap_max_base_, (int32_t) last_tokens_[0],
+                               0, 0, (int32_t) bad,
+                               /*[21..25] float bit patterns: rms(xq_) pre/post, rms(y_), rms(z_), rms(state)*/
+                               (int32_t) *reinterpret_cast<const uint32_t*>(&tap_w_xq_pre_),
+                               (int32_t) *reinterpret_cast<const uint32_t*>(&tap_w_xq_post_),
+                               (int32_t) *reinterpret_cast<const uint32_t*>(&tap_w_y_),
+                               (int32_t) *reinterpret_cast<const uint32_t*>(&tap_w_z_),
+                               (int32_t) *reinterpret_cast<const uint32_t*>(&tap_w_state_)};
+        if (FILE* f = std::fopen(dump_tap_path_.c_str(), "ab")) {
+            std::fwrite(h, sizeof h, 1, f);
+            std::fwrite(tap_host_, sizeof(float), (size_t) total, f);
+            std::fclose(f);
+        } else {
+            basalt::log::error("verify geom", "tap flush: cannot open %s", dump_tap_path_.c_str());
+        }
+        ++tap_id_;
+        }
+    }
+    // DIAGNOSTIC (TEMPORARY, NOT for commit): round-6 payload 5 -- the analytic check's
+    // weight inputs, dumped ONCE (device tensors: a plain D2H beside the synced stream, not
+    // inside the graph). File <tap-path>.weights, per tensor: int32 name_len, name chars,
+    // int32 dtype (0 f32 / 1 bf16), int64 layer, int64 half, int64 rows(=ne1), int64
+    // cols(=ne0), int64 payload_bytes, then payload_bytes bytes (the arena's full w->bytes,
+    // which may exceed rows*cols*esz with plane padding -- the parser MUST read the stated
+    // length). norm is a 1-D [hc*n_embd] vector: rows=0, cols=10240.
+    if (tap_host_ != nullptr && !dump_tap_path_.empty() && !tap_weights_done_) {
+        tap_weights_done_ = true;
+        if (FILE* f = std::fopen((dump_tap_path_ + ".weights").c_str(), "wb")) {
+            const int64_t N = g_->n_embd, HC = g_->hc, LR = g_->hc_lr;
+            const char* pfx[2] = {"hc_attn_", "hc_ffn_"};
+            for (int64_t l = 0; l <= 1; ++l) {
+                const LayerView lv(*wt_, l);
+                for (int half = 0; half < 2; ++half) {
+                    const char* nm[4] = {"norm", "down", "up", "inject"};
+                    for (int k = 0; k < 4; ++k) {
+                        const WeightRef* w = lv.get((std::string(pfx[half]) + nm[k] + ".weight").c_str());
+                        if (w == nullptr) continue;
+                        // canonical shapes (hc_fused.hpp:41-44): norm [hc*n_embd] f32,
+                        // down bf16 [hc_lr][hc*n_embd], up bf16 [hc*n_embd][hc_lr],
+                        // inject bf16 [hc][hc*n_embd] -- rows=ne1, cols=ne0 from the loader.
+                        const int dtype = (k == 0) ? 0 : 1;   // norm f32, the rest bf16 (record_layer.cpp:154-155)
+                        const int64_t rows = w->ne1, cols = w->ne0;
+                        const int64_t payload = (int64_t) w->bytes;
+                        const int32_t nl = (int32_t) std::strlen(nm[k]);
+                        std::fwrite(&nl, 4, 1, f); std::fwrite(nm[k], 1, nl, f);
+                        std::fwrite(&dtype, 4, 1, f);
+                        const int64_t half64 = half;   // int loop var: an 8-byte fwrite of `&half` would read 4 garbage bytes
+                        std::fwrite(&l, 8, 1, f); std::fwrite(&half64, 8, 1, f);
+                        std::fwrite(&rows, 8, 1, f); std::fwrite(&cols, 8, 1, f);
+                        std::fwrite(&payload, 8, 1, f);
+                        std::vector<uint8_t> host((size_t) w->bytes);
+                        if (basalt::core::device_copy(host.data(), w->data, (size_t) w->bytes, cudaMemcpyDeviceToHost) == cudaSuccess)
+                            std::fwrite(host.data(), 1, (size_t) w->bytes, f);
+                    }
+                }
+            }
+            std::fclose(f);
+        }
+    }
     if (!ar_plan_intact(err)) return false;
     if (fl_.do_ple && ple_dev_ != nullptr) {   // --exp ple_dev=2: the device's rows against the host's
         const size_t nf = (size_t) T * (size_t) g.n_embd;

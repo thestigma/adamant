@@ -68,6 +68,18 @@ int QfnEngine::init_slots() {
     // (the idle link; the windows measure what the copies reach beside the pool)
     drive.d.bus_gbps = main_link_gbps;   // the probe seeds it; the batch windows' own copies then set it (QfnEngine::measure_link)
     ver.set_staged_link(main_link_gbps > 0.0 ? main_link_gbps : basalt::kernels::kStagedLinkGBps);
+    // DIAGNOSTIC (TEMPORARY, NOT for commit): a SEPARATE file from the serve-side hook
+    // (o.dump_residual), so the two never mix into one stream. The overlap (positions 96+)
+    // is a free cross-check: if the commit-path rows and the solo_kept rows disagree there,
+    // one of the two hooks is reading the wrong buffer.
+    if (!o.dump_residual.empty()) ver.set_dump_residual(o.dump_residual + ".commit");
+    // DIAGNOSTIC (TEMPORARY, NOT for commit): the prefill trajectory file (positions 0..95),
+    // separate from both the serve (.bin) and commit (.bin.commit) dumps.
+    if (!o.dump_residual.empty()) ver.set_dump_windows(o.dump_residual + ".win");
+    // DIAGNOSTIC (TEMPORARY, NOT for commit): the round-6 per-read tap (init_verify has run,
+    // so max_t_ is live and set_dump_tap can size the pinned arena).
+    if (!o.dump_tap.empty()) ver.set_dump_tap(o.dump_tap);
+    if (!o.dump_tap.empty()) ver.set_tap_max_base(o.tap_max_base);
     return 0;
 }
 

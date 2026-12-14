@@ -961,7 +961,43 @@ template __global__ void rec_split_seg_kernel<4>(const DecRecArgs, const SegRow*
 template __global__ void rec_split_seg_kernel<8>(const DecRecArgs, const SegRow*, size_t, const SegDst*, size_t, size_t, const float*, int);
 template __global__ void rec_split_seg_kernel<16>(const DecRecArgs, const SegRow*, size_t, const SegDst*, size_t, size_t, const float*, int);
 
+// DIAGNOSTIC (TEMPORARY, NOT for commit): round-7 witness kernels -- the accumulator struct
+// is declared in gdn_window.hpp; xor-hashes of xq_ before/after the GDN launches plus sums-
+// of-squares of y_, z_, and the state slice. atomicXor is associative/commutative, so the
+// hashes are order-deterministic; the SOS slots' per-thread partials are fixed by the launch
+// geometry. Zero-initialized by dec_gdn_tap_witness_reset at each window's l=0 read0 seam.
+__global__ void tap_xor_kernel(const uint32_t* __restrict__ p, int64_t n_word, uint32_t* out) {
+    const int64_t i0 = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
+    uint32_t h = 0;
+    for (int64_t i = i0; i < n_word; i += (int64_t) gridDim.x * blockDim.x) h ^= p[i] + (uint32_t) i * 2654435761u;
+    if (h) atomicXor(out, h);
+}
+__global__ void tap_sos_kernel(const float* __restrict__ p, int64_t n, float* out) {
+    const int64_t i0 = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
+    float s = 0.f;
+    for (int64_t i = i0; i < n; i += (int64_t) gridDim.x * blockDim.x) { const float v = p[i]; s = fmaf(v, v, s); }
+    if (s != 0.f) atomicAdd(out, s);
+}
+__global__ void tap_reset_kernel(TapWitness* w) { *w = TapWitness{}; }
+
 }  // namespace
+
+// The launchers keep external linkage (declared in gdn_window.hpp); only the kernels are
+// file-local, matching this file's R13 anonymous-namespace rule for __global__ definitions.
+// FZ_DEV_ONLY: this .cu is also included by the mid-chain TU and the parity tests' TUs --
+// define the host launchers exactly once, like every other launcher below the guard.
+#ifndef FZ_DEV_ONLY
+void dec_gdn_tap_witness(TapWitness* w, const void* p, int64_t n_bytes, int which, void* stream) {
+    const int64_t nw = n_bytes / 4;
+    const int blocks = (int) ((nw + 255) / 256 < 64 ? (nw + 255) / 256 : 64);
+    if (which == 0)      tap_xor_kernel<<<blocks, 256, 0, (cudaStream_t) stream>>>((const uint32_t*) p, nw, &w->xq_pre);
+    else if (which == 1) tap_xor_kernel<<<blocks, 256, 0, (cudaStream_t) stream>>>((const uint32_t*) p, nw, &w->xq_post);
+    else if (which == 2) tap_sos_kernel<<<blocks, 256, 0, (cudaStream_t) stream>>>((const float*) p, n_bytes / 4, &w->y_sos);
+    else if (which == 3) tap_sos_kernel<<<blocks, 256, 0, (cudaStream_t) stream>>>((const float*) p, n_bytes / 4, &w->z_sos);
+    else                 tap_sos_kernel<<<blocks, 256, 0, (cudaStream_t) stream>>>((const float*) p, n_bytes / 4, &w->state_sos);
+}
+void dec_gdn_tap_witness_reset(TapWitness* w, void* stream) { tap_reset_kernel<<<1, 1, 0, (cudaStream_t) stream>>>(w); }
+#endif   // FZ_DEV_ONLY
 
 #ifndef FZ_DEV_ONLY   // host side: another translation unit (the mid chain) takes only the device code
 #if !defined(__CUDA_ARCH__)   // the pre-sm_90 device pass skips the cluster definitions the launchers name below

@@ -14,6 +14,9 @@
 #include <atomic>
 #include <exception>
 #include <string>
+#include <vector>   // DIAGNOSTIC: the host-staging buffers for device_copy
+#include <cstdio>   // DIAGNOSTIC: the dump files
+#include "basalt/core/device_copy.hpp"   // DIAGNOSTIC: R_/rs_/inj_/bo_ are DEVICE pointers in a cudaMalloc arena
 
 namespace basalt::core {
 using namespace verify_detail;
@@ -227,6 +230,75 @@ bool Verifier::commit_early(std::string& err) {
     return true;
 }
 
+// DIAGNOSTIC (TEMPORARY, NOT for commit): the commit-path residual dump. Mirrors the proven
+// serve-side block in qfn_solo.cpp:solo_kept exactly -- same {slot, position, hc, n_embd}
+// header, same HCN = g.hc * g.n_embd row layout, same .rs/.inj/.bo sidecars -- so these
+// records diff against existing dumps with the same parsers. Rows are staged via device_copy
+// because R_/rs_/inj_/bo_ are DEVICE pointers in a cudaMalloc arena (lifecycle.cpp:300);
+// host-dereferencing them faulted with EXCEPTION_ACCESS_VIOLATION (tests F1/F2).
+void Verifier::dump_rows(const std::string& path, int rows, int64_t pos0) {
+    const ModelGeometry& g = *g_;   // the file's idiom: `g` is a per-function alias, not a global
+    const int64_t HCN = (int64_t) g.hc * g.n_embd;
+    const float* Rd = final_R_all();
+    if (Rd == nullptr || rows <= 0) return;
+    std::vector<float> host((size_t) HCN);
+    std::vector<float> host_rs((size_t) g.hc);
+    std::vector<float> host_inj((size_t) g.hc), host_inj2((size_t) g.hc);
+    std::vector<float> host_bo((size_t) g.n_embd);   // SEPARATE from host(): sharing it
+                                                      // would let R's copy overwrite bo
+    const float* Rs = rs_all();   // same next_ chain as final_R_all()
+    const float* Ij = inj_all();
+    const float* Ij2 = inj2_all();
+    const float* Bo = bo_all();
+    const std::string rs_path = path + ".rs";
+    const std::string inj_path = path + ".inj";
+    const std::string bo_path = path + ".bo";
+    if (FILE* f = std::fopen(path.c_str(), "ab")) {
+        FILE* rf = std::fopen(rs_path.c_str(), "ab");
+        FILE* jf = std::fopen(inj_path.c_str(), "ab");
+        FILE* bf = std::fopen(bo_path.c_str(), "ab");
+        for (int i = 0; i < rows; ++i) {
+            if (basalt::core::device_copy(host_rs.data(), Rs + (size_t) i * (size_t) g.hc,
+                                          (size_t) g.hc * sizeof(float),
+                                          cudaMemcpyDeviceToHost) != cudaSuccess ||
+                basalt::core::device_copy(host_inj.data(), Ij + (size_t) i * (size_t) g.hc,
+                                          (size_t) g.hc * sizeof(float),
+                                          cudaMemcpyDeviceToHost) != cudaSuccess ||
+                basalt::core::device_copy(host_inj2.data(), Ij2 + (size_t) i * (size_t) g.hc,
+                                          (size_t) g.hc * sizeof(float),
+                                          cudaMemcpyDeviceToHost) != cudaSuccess ||
+                basalt::core::device_copy(host_bo.data(), Bo + (size_t) i * (size_t) g.n_embd,
+                                          (size_t) g.n_embd * sizeof(float),
+                                          cudaMemcpyDeviceToHost) != cudaSuccess ||
+                basalt::core::device_copy(host.data(), Rd + (size_t) i * (size_t) HCN,
+                                          (size_t) HCN * sizeof(float),
+                                          cudaMemcpyDeviceToHost) != cudaSuccess)
+                break;   // a failed row writes neither: size%stride checks catch truncation
+            const int32_t h[4] = {0, (int32_t) (pos0 + i), (int32_t) g.hc, (int32_t) g.n_embd};
+            std::fwrite(h, sizeof h, 1, f);
+            std::fwrite(host.data(), sizeof(float), (size_t) HCN, f);
+            if (rf != nullptr) {   // {slot, position, hc} + hc float32
+                const int32_t rh[3] = {h[0], h[1], h[2]};
+                std::fwrite(rh, sizeof rh, 1, rf);
+                std::fwrite(host_rs.data(), sizeof(float), (size_t) g.hc, rf);
+            }
+            if (jf != nullptr) {   // {slot, position, hc, n_embd} + hc + hc float32
+                std::fwrite(h, sizeof h, 1, jf);
+                std::fwrite(host_inj.data(), sizeof(float), (size_t) g.hc, jf);
+                std::fwrite(host_inj2.data(), sizeof(float), (size_t) g.hc, jf);
+            }
+            if (bf != nullptr) {   // {slot, position, hc, n_embd} + n_embd float32
+                std::fwrite(h, sizeof h, 1, bf);
+                std::fwrite(host_bo.data(), sizeof(float), (size_t) g.n_embd, bf);
+            }
+        }
+        std::fclose(f);
+        if (rf != nullptr) std::fclose(rf);
+        if (jf != nullptr) std::fclose(jf);
+        if (bf != nullptr) std::fclose(bf);
+    }
+}
+
 bool Verifier::commit(int n_keep, std::string& err, int parts) {
     if (!commit_flush(err)) return false;
     const OnDevice on_device(device_);
@@ -309,6 +381,11 @@ bool Verifier::commit(int n_keep, std::string& err, int parts) {
             ss_->ple_prev[0] = ss_->ple_prev[1];
             ss_->ple_prev[1] = last_tokens_[t];
         }
+    // DIAGNOSTIC (TEMPORARY, NOT for commit): dump on the REAL commit only. commit() is
+    // re-entered with parts=2 (commit_defer, which merely defers) and parts=1 (commit_flush,
+    // which runs the graph); gating on parts & 1 yields one record set per committed window,
+    // so positions from last_pos0_ cannot double-count or drift.
+    if ((parts & 1) && !dump_res_path_.empty()) dump_rows(dump_res_path_, n_keep, last_pos0_);
     ms_commit += ms_since(t0);
     return next_ == nullptr || next_->commit(n_keep, err, parts);
 }

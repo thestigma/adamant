@@ -26,6 +26,8 @@ bool parse_flag(const std::string& a, model::FlagArgs& args, Options& o, int& co
     else if (model::parse_route_flag(a, args, o.route, code)) {}
     else if (a == "--prompt-cache-every") o.prompt_cache_every = std::max(0LL, std::atoll(args.next("--prompt-cache-every")));
     else if (a == "--dump-residual") o.dump_residual = args.next("--dump-residual");
+    else if (a == "--dump-tap") o.dump_tap = args.next("--dump-tap");
+    else if (a == "--tap-max-base") o.tap_max_base = std::atoll(args.next("--tap-max-base"));
     else if (a == "--dump-mixed") o.dump_mixed = args.next("--dump-mixed");
     else if (a == "--dump-routing") o.dump_routing = args.next("--dump-routing");
     else if (a == "--ple-gguf") o.ple_gguf = args.next("--ple-gguf");

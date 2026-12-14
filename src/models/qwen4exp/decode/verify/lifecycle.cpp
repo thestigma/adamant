@@ -149,6 +149,9 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
     if (!g.dense() && ss.k > 0 && (int64_t) max_t * ss.k > basalt::kernels::kResidentPlanEntries)
         max_t = std::max(2, basalt::kernels::kResidentPlanEntries / (int) ss.k);   // a window's entries fit the device plan
     max_t_ = max_t;
+    // DIAGNOSTIC (TEMPORARY, NOT for commit): the round-6 geometry printf -- the live max_t_
+    // after the clamp, at init, both trees.
+    basalt::log::info("verify geom", "init max_t=%d (arg %d) solo_max=%d", max_t_, max_t, solo_max_t());
     sampling_.greedy = true;      // a fresh verifier samples greedily until set_sampling says otherwise
     sampling_.temperature = 0.0f;
     if (max_t < 2 || max_t > basalt::kernels::kVerifyMaxT) {
