@@ -8,6 +8,7 @@
 #include "qfn_session.hpp"
 #include "slot_read.hpp"
 #include <cmath>   // DIAGNOSTIC (E1): std::isfinite
+#include <cstring>  // DIAGNOSTIC (4d): std::memcpy for the FNV word view
 #include <vector>  // DIAGNOSTIC (E1): std::vector<float> host snapshot
 
 namespace basalt::models::qwen4exp::serve {
@@ -350,11 +351,16 @@ void QfnEngine::slot_set_history(int b, const int32_t* tokens, int64_t n) {
 // Positions [r.pos, r.pos + r.n_tokens) of the slot's prompt.  `r.tokens - r.pos` is the prompt from its first token (the
 // engine reads parts of one vector).  0: read; else an error in `e` (or a stop the caller found).
 int64_t QfnEngine::slot_read(int b, const basalt::model::PrefillRequest& r, std::string& e, QfnSession* self) {
-    // DIAGNOSTIC (part-log, TEMPORARY): the exact part structure -- which requests take the
-    // window path (self != nullptr) vs the prompt path, and each part's [pos, pos+n).
-    if (!o.dump_tap.empty())
-        basalt::log::info("tap", "slot_read b=%d pos=%lld n=%lld path=%s", b,
-                          (long long) r.pos, (long long) r.n_tokens, self ? "windows" : "prompt");
+    // DIAGNOSTIC (part-log v2, TEMPORARY): the REAL routing flag (qfn_slots.cpp:408's condition,
+    // recomputed -- the v1 printf printed `self != nullptr`, not `window`: GLM's round-9 catch),
+    // plus a state tap on every CONTINUATION part's entry (Qwen4Max 4a: the 69-arm's part-0-end
+    // fork -- NaN already? -> read/planner side. Clean? -> part-1 prologue/bridge).
+    if (!o.dump_tap.empty()) {
+        const bool would_window = self != nullptr && r.n_tokens <= o.short_read && read_windows_ok(r.pos, r.pos + r.n_tokens);
+        basalt::log::info("tap", "slot_read b=%d pos=%lld n=%lld window=%d short_read=%lld", b,
+                          (long long) r.pos, (long long) r.n_tokens, (int) would_window, (long long) o.short_read);
+        if (r.pos > 0) tap_state_plane(b, "part-entry", r.pos);
+    }
     solo_leave(e);
     if (const cudaError_t pending = cudaGetLastError(); pending != cudaSuccess)
         basalt::log::warn("basalt serve", "a CUDA error was pending before slot %d's read: %s", b, cudaGetErrorString(pending));
@@ -493,18 +499,31 @@ void QfnEngine::tap_state_plane(int b, const char* tag, int64_t positions) {
     const int64_t live = positions < 0 ? nfloats : std::min<int64_t>(positions * row, nfloats);
     int64_t nf = 0, nfl = 0, sent = 0, sentl = 0;
     double sos = 0;
+    // DIAGNOSTIC (4d): per-layer FNV checksums of the rec-matrix and conv-tail regions,
+    // split at gdn_state_floats()'s boundary (rec = state_size*v_heads*state_size floats,
+    // conv = conv_channels*(d_conv-1)) -- turns "0 NaN" into "bit-identical to golden".
+    const int64_t rec = (int64_t) g.ssm_state_size * g.ssm_v_heads * g.ssm_state_size;
+    uint64_t fnv_rec = 0, fnv_conv = 0;
     for (int64_t i = 0; i < nfloats; ++i) {
         const float f = host[i];
         const bool is_sent = f > 12.07f && f < 12.071f;   // E4: 0x41414141
         if (!std::isfinite(f)) { ++nf; if (i < live) ++nfl; }
         else { sos += (double) f * (double) f; if (is_sent) { ++sent; if (i < live) ++sentl; } }
+        uint32_t u;
+        std::memcpy(&u, &f, 4);
+        if ((i % row) < rec) fnv_rec = (fnv_rec ^ u) * 1099511628211ull;
+        else fnv_conv = (fnv_conv ^ u) * 1099511628211ull;
     }
-    basalt::log::info("tap", "read_finish %s b=%d gdn nonfinite=%lld/%zu sos=%e sentinel=%lld | LIVE(pos=%lld) nonfinite=%lld/%lld sentinel=%lld",
+    basalt::log::info("tap", "read_finish %s b=%d gdn nonfinite=%lld/%zu sos=%e sentinel=%lld | LIVE(pos=%lld) nonfinite=%lld/%lld sentinel=%lld | fnv rec=%016llx conv=%016llx",
                       tag, b, (long long) nf, host.size(), sos, (long long) sent,
-                      (long long) positions, (long long) nfl, (long long) live, (long long) sentl);
+                      (long long) positions, (long long) nfl, (long long) live, (long long) sentl,
+                      (unsigned long long) fnv_rec, (unsigned long long) fnv_conv);
     // DIAGNOSTIC (W-histogram): full host buffer once per tag, for the offline [layer, offset] matrix.
+    // Sequence-suffixed (round-10): tag-keyed names OVERWROTE per request (the 82-arm's dump was
+    // silently replaced by the later b=1 call -- GLM's 69-arm recheck exposed it).
     if (!o.dump_tap_state_dir.empty()) {
-        const std::string path = o.dump_tap_state_dir + "/gdn_" + tag + ".f32";
+        static int dump_seq = 0;
+        const std::string path = o.dump_tap_state_dir + "/gdn_" + std::to_string(++dump_seq) + "-" + tag + ".f32";
         if (FILE* f = std::fopen(path.c_str(), "wb")) {
             std::fwrite(host.data(), sizeof(float), host.size(), f);
             std::fclose(f);

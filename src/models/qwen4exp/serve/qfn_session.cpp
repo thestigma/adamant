@@ -397,6 +397,10 @@ Result QfnSession::prefill_chunk(const basalt::model::PrefillRequest& r) {
     if (!reading_ && !e_.drive.d.usage.empty() && e_.stages.empty()) e_.sp.route_hist_reset();   // counts this prompt's routing for the usage seed
     reading_ = true;
     read_pos_ = r.pos + r.n_tokens;   // DIAGNOSTIC (E1, TEMPORARY): the live state rows after this part
+    // DIAGNOSTIC (E2, TEMPORARY): GLM's race discriminator -- a full device sync before a
+    // continuation part starts. Coherence returns -> missing settle/stream ordering at the
+    // bridge; unchanged -> deterministic data corruption. Env-gated: same binary, A/B by env.
+    if (r.pos > 0 && getenv("ADAMANT_SYNC_PARTS")) cudaDeviceSynchronize();
     const int64_t stopped = e_.slot_read(b_, r, err, this);
     if (stopped == 0) return {};
     if (r.stop && r.stop()) return {};   // the engine ends a cancelled read
