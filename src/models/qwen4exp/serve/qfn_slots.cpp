@@ -57,10 +57,10 @@ bool QfnEngine::zero_slot(int b, std::string& e) {
             e = std::string("zeroing slot ") + std::to_string(b) + "'s state: " + cudaGetErrorString(cudaGetLastError());
             return false;
         }
-        // DIAGNOSTIC (TEMPORARY, NOT for upstream): E4 sentinel -- a diagnostics-only fill so any
-        // word that is neither ~12.07f nor a plausible state value carries the writer's footprint
-        // (if it decodes as bf16 expert weights, the loan-return theory is proven outright).
-        if (!o.dump_tap.empty() && u.gdn_state != nullptr) {
+        // DIAGNOSTIC (TEMPORARY, NOT for upstream): E4 sentinel -- DISABLED: the 0x41 memset
+        // provokes a sticky 'invalid argument' on this tree (isolated by removal; re-investigate
+        // separately). E1's pre/post device_copy dumps are unaffected and carry the verdict.
+        if (false && !o.dump_tap.empty() && u.gdn_state != nullptr) {
             basalt::core::ConversationStateSizes zs;
             if (basalt::core::conversation_state_sizes(g, zs, e))
                 (void) cudaMemsetAsync(u.gdn_state, 0x41, zs.gdn * sizeof(float),
