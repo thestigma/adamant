@@ -473,7 +473,7 @@ void QfnEngine::tap_state_plane(int b, const char* tag, int64_t positions) {
     basalt::core::SessionState& u = stage_state(0, b);
     basalt::core::ConversationStateSizes z;
     std::string se;
-    if (!basalt::core::conversation_state_sizes(g, u, z, se)) return;
+    if (!basalt::core::conversation_state_sizes(g, z, se)) return;   // whole-model z.gdn == session's (gdn_alloc == n_gdn, single card)
     std::vector<float> host(z.gdn);
     if (basalt::core::device_copy(host.data(), u.gdn_state, z.gdn, cudaMemcpyDeviceToHost) != cudaSuccess) return;
     const int64_t n_gdn = g.n_gdn_layers();
