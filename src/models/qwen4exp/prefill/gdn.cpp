@@ -49,9 +49,9 @@ bool Prefill::Run::Chunk::gdn(const core::LayerView& v) {
     const int64_t K = HV * g.ssm_state_size;
     // DIAGNOSTIC (round-11b, TEMPORARY): witness BEFORE the native_dense branch -- census the
     // state block + conv tail regardless of which recurrence variant runs (and log the flag).
-    if (getenv("ADAMANT_GDN_LAYER_WATCH")) {
+    if (getenv("ADAMANT_GDN_LAYER_WATCH") && (T == 65 || T == 68 || T == 79 || T == 64)) {
         static int seen = 0;
-        if (seen++ < 4) {
+        if (seen++ < 160) {
             cudaStreamSynchronize(m.cs);
             std::vector<float> blk(gdn_floats);
             cudaMemcpy(blk.data(), state, (size_t) gdn_floats * 4, cudaMemcpyDeviceToHost);
