@@ -7,6 +7,8 @@
 #include "qfn_read.hpp"
 #include "qfn_session.hpp"
 #include "slot_read.hpp"
+#include <cmath>   // DIAGNOSTIC (E1): std::isfinite
+#include <vector>  // DIAGNOSTIC (E1): std::vector<float> host snapshot
 
 namespace basalt::models::qwen4exp::serve {
 
@@ -54,6 +56,15 @@ bool QfnEngine::zero_slot(int b, std::string& e) {
         if (cudaStreamSynchronize(k == 0 ? main_stream : stages[k - 1]->stream) != cudaSuccess) {
             e = std::string("zeroing slot ") + std::to_string(b) + "'s state: " + cudaGetErrorString(cudaGetLastError());
             return false;
+        }
+        // DIAGNOSTIC (TEMPORARY, NOT for upstream): E4 sentinel -- a diagnostics-only fill so any
+        // word that is neither ~12.07f nor a plausible state value carries the writer's footprint
+        // (if it decodes as bf16 expert weights, the loan-return theory is proven outright).
+        if (!dump_tap_path_.empty()) {
+            basalt::core::ConversationStateSizes zs;
+            if (basalt::core::conversation_state_sizes(g, zs, e))
+                (void) cudaMemsetAsync(u.gdn_state, 0x41, zs.gdn * sizeof(float),
+                                       k == 0 ? main_cs : (cudaStream_t) stages[k - 1]->stream);
         }
     }
     // A subsequent solo_leave() writes solo_bound_'s PLE window back to slot_state(solo_b_); clear it here so a
@@ -453,11 +464,36 @@ bool QfnEngine::read_windows(QfnSession& self, const int64_t* ids, int64_t a, in
     return ver.wait_commit(e);
 }
 
+// DIAGNOSTIC (TEMPORARY, NOT for upstream): E1 -- snapshot the slot's GDN state planes across
+// the loan return (QfnRead::finish refills the lent expert-cache slots). pre-refill NaN ->
+// the prefill engine left it; pre clean + post NaN -> the REFILL is the writer (H4); both
+// clean -> the first window itself made it (witness semantics, E5).
+void QfnEngine::tap_state_plane(int b, const char* tag) {
+    if (dump_tap_path_.empty()) return;   // diagnostics gate: only with --dump-tap
+    basalt::core::SessionState& u = stage_state(0, b);
+    basalt::core::ConversationStateSizes z;
+    std::string se;
+    if (!basalt::core::conversation_state_sizes(g, z, se)) return;
+    std::vector<float> host(z.gdn);
+    if (basalt::core::device_copy(host.data(), u.gdn_state, z.gdn, cudaMemcpyDeviceToHost) != cudaSuccess) return;
+    int64_t nf = 0;
+    double sos = 0;
+    int64_t sentinel = 0;   // E4: 0x41414141 = 12.0706482f
+    for (float f : host) {
+        if (!std::isfinite(f)) ++nf;
+        else { sos += (double) f * (double) f; if (f > 12.07f && f < 12.071f) ++sentinel; }
+    }
+    basalt::log::info("tap", "read_finish %s b=%d gdn nonfinite=%lld/%zu sos=%e sentinel=%lld",
+                      tag, b, (long long) nf, host.size(), sos, (long long) sentinel);
+}
+
 bool QfnEngine::read_finish(int b, std::string& e) {
     reading_.erase(b);
     sp.set_ple_warm(nullptr, 0, 0, 0);
+    tap_state_plane(b, "pre-refill");
     QfnRead rd(*this, nullptr, nullptr, 0);
     const bool ok = rd.finish(e);
+    tap_state_plane(b, "post-refill");
     sp.set_session(ss);
     for (auto& st : stages) st->sp.set_session(st->ss);
     if (mtp_on) mtp.set_ple_session(&ss);
