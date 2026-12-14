@@ -86,7 +86,12 @@ Flow Request::read_prompt() {
     fold_p0 = n - 1;
     defer_read = -1;
     prompt_parts_begin();
+    // DIAGNOSTIC (4b, TEMPORARY): ADAMANT_FORCE_SINGLE_PART=1 drops the intermediate
+    // part boundaries (root/media/turn) -- one [0, n-1) read; the prefill engine still
+    // chunks internally at its grid. Separates intra-read carry from inter-part handoff.
+    const bool force_single = getenv("ADAMANT_FORCE_SINGLE_PART") != nullptr;
     for (const int64_t to : {root_at, media_at, turn_at, n - 1}) {
+        if (force_single && to != n - 1) continue;
         if (to <= at) continue;
         const Flow flow = read_to(to);
         if (flow == Flow::quit) break;   // stopped while reading: the rest of the request runs, and ends as cancelled
