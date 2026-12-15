@@ -190,6 +190,7 @@ class Vision:
             self._owns_log = True
         self._log = log
         self.dir = _vision_dir(cfg["vision_bin"])
+        self._dir_exe = cfg["vision_bin"]            # to re-mint the dir with the same label if a cleaner removes it
         self.spawn = (args, log, env)                   # to start again
         self.stopped = False
         self.ready_s = 0.0                              # last start's time to READY
@@ -500,6 +501,18 @@ class Vision:
             self._cleanup_proc()
         return line
 
+    def _ensure_dir(self):
+        """A Windows temp cleaner can remove the scratch dir while the server runs. Re-mint it through `_vision_dir`
+        (so a Low-integrity sidecar keeps the label that lets the encoder write it, rather than a bare Medium `mkdir`
+        the No-Write-Up policy then closes) and drop the cache whose `.sve` files went with the dir, so the next encode
+        recreates them. Without this both write sites raise FileNotFoundError on the missing parent, and the failure is
+        sticky for the process's life because `self.dir` is minted once at startup."""
+        if not self.dir.is_dir():
+            self.dir = _vision_dir(self._dir_exe)
+            self.cache.clear()
+            self.cache_bytes = 0
+            self.videos.clear()
+
     def _pin(self, key: str, pins: list[str]) -> None:
         self.pinned[key] = self.pinned.get(key, 0) + 1
         pins.append(key)
@@ -525,6 +538,7 @@ class Vision:
         else:
             key = rkey
         with self.lock:
+            self._ensure_dir()
             self._pin(key, pins)
             blob = self._read_verified(key)
             if blob is not None:
@@ -649,6 +663,7 @@ class EngineVision(Vision):
 
     def __init__(self, cfg: dict):
         self.dir = _vision_dir(cfg.get("engine_bin"))   # the engine process writes the .part: gate on its image label
+        self._dir_exe = cfg.get("engine_bin")       # to re-mint the dir with the same label if a cleaner removes it
         self.engine = None                              # set by attach() once the engine exists
         self.stopped = False
         self.ready_s = 0.0
@@ -703,6 +718,7 @@ class EngineVision(Vision):
                     datas[rkey] = data
         normalized = [(i, rkey, self.normalize(data)) for i, data, rkey in need_norm]
         with self.lock:
+            self._ensure_dir()
             for i, rkey, data in normalized:
                 key = hashlib.sha256(data).hexdigest()[:32]
                 raw_keys[rkey] = key
