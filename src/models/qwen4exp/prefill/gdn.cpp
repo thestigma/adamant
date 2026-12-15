@@ -91,12 +91,12 @@ bool Prefill::Run::Chunk::gdn(const core::LayerView& v) {
                     if (!std::isfinite(__bfloat162float(p[i]))) ++c;
                 return c;
             };
-            const int64_t qkv_n = T * (2 * (int64_t)g.ssm_k_heads + HVn) * Ssz;
-            const int64_t z_n = T * HVn * Ssz;
-            basalt::log::info("tap", "gdn-layer gi=%lld T=%lld pre-ops: qkv=%lld/%lld z=%lld/%lld",
+            const int64_t qkv_row = (2 * (int64_t)g.ssm_k_heads + HVn) * Ssz;
+            const int64_t z_row = HVn * Ssz;
+            basalt::log::info("tap", "gdn-layer gi=%lld T=%lld pre-ops: qkv=%lld/%lld z=%lld/%lld (row-scan)",
                               (long long) gdn_index, (long long) T,
-                              (long long) nan_bf16(m.qkv, qkv_n), (long long) qkv_n,
-                              (long long) nan_bf16((const uint16_t*)m.z, z_n), (long long) z_n);
+                              (long long) nan_bf16(m.qkv, qkv_row), (long long) qkv_row,
+                              (long long) nan_bf16((const uint16_t*)m.z, z_row), (long long) z_row);
         }
     }
     if (!g.native_dense) {
