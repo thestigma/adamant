@@ -908,6 +908,12 @@ __device__ __forceinline__ void load_stage(Stage<In, DV>& st, const In* __restri
                                            const Control* __restrict__ ctl, int head, int vstart, int chunk, int chunks,
                                            int T, int tid) {
     constexpr int C = conv_channels<HV>();
+    // The threads that reach this are consume()'s warps 0 .. DV/8-1 of the (DV/8+1)-warp block --
+    // NOT NTH (256, the prepare kernel's width). With a NTH stride and a stripe narrower than 64
+    // the block has fewer than NTH threads and whole stage ranges are never staged (at DV=32:
+    // q/k token rows 8..15 and all of prefix/suffix stay uninitialized shared memory).
+    // DV=64 gives ISSUERS == NTH, i.e. the previous behavior, unchanged.
+    constexpr int ISSUERS = (DV / 8) * 32;
     constexpr int PER_ROW = DV * (int) sizeof(In) / 16, EL = 16 / (int) sizeof(In);   // 16-byte pieces a row, values a piece
     const QkChunk* qsrc = qk + (int64_t) (head % HK) * chunks;
     const Control* csrc = ctl + (int64_t) head * chunks;
@@ -915,12 +921,12 @@ __device__ __forceinline__ void load_stage(Stage<In, DV>& st, const In* __restri
     const uint4* qs = reinterpret_cast<const uint4*>(qsrc + chunk);
     uint4* qd = reinterpret_cast<uint4*>(&st.qk);
 #pragma unroll
-    for (int i = tid; i < (int) (sizeof(QkTile) / 16); i += NTH) cp16(qd + i, qs + i, 16);
+    for (int i = tid; i < (int) (sizeof(QkTile) / 16); i += ISSUERS) cp16(qd + i, qs + i, 16);
     const uint4* cs = reinterpret_cast<const uint4*>(csrc + chunk);
     uint4* cd = reinterpret_cast<uint4*>(&st.control);
-    for (int i = tid; i < (int) (sizeof(ControlTile) / 16); i += NTH) cp16(cd + i, cs + i, 16);
+    for (int i = tid; i < (int) (sizeof(ControlTile) / 16); i += ISSUERS) cp16(cd + i, cs + i, 16);
 #pragma unroll
-    for (int i = tid; i < CK * PER_ROW; i += NTH) {
+    for (int i = tid; i < CK * PER_ROW; i += ISSUERS) {
         const int row = i / PER_ROW, col = (i % PER_ROW) * EL, t = chunk * CK + row;
         cp16(st.value + value_index<DV>(row, col), vsrc + (int64_t) (t < T ? t : 0) * C + col, t < T ? 16 : 0);
     }
