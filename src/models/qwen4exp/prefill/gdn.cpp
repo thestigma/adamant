@@ -5,6 +5,7 @@
 #include "basalt/models/qwen4exp/decode/layout.hpp"
 #include "basalt/models/qwen4exp/prefill/kernels.hpp"
 #include "basalt/prefill/i8_gemm.hpp"
+#include <cuda_bf16.h>   // DIAGNOSTIC (round-11): __bfloat162float for the operand census
 
 namespace basalt::prefill {
 using namespace detail;
@@ -60,9 +61,28 @@ bool Prefill::Run::Chunk::gdn(const core::LayerView& v) {
             int64_t nfm = 0, nfc = 0;
             for (int64_t i = 0; i < gdn_floats; ++i)
                 if (!std::isfinite(blk[i])) { if (i < rec) ++nfm; else ++nfc; }
-            basalt::log::info("tap", "gdn-layer gi=%lld T=%lld p0=%lld c0=%lld native_dense=%d state matrix-NaN=%lld/%lld conv-NaN=%lld/%lld",
-                              (long long) gdn_index, (long long) T, (long long) p0, (long long) c0, (int) g.native_dense,
-                              (long long) nfm, (long long) rec, (long long) nfc, (long long) (gdn_floats - rec));
+            // operand census: qkv (T*(2*HK+1)*HV*128 bf16 as f32 count of NaN is done on the float view of
+            // the gates/beta (fp32 planes); the bf16 qkv/z get a cheap first-NaN scan via widening
+            auto nan_bf16 = [&](const uint16_t* p, int64_t n) {
+                int64_t c = 0;
+                for (int64_t i = 0; i < n; ++i) {
+                    const float f = __bfloat162float(p[i]);
+                    if (!std::isfinite(f)) ++c;
+                }
+                return c;
+            };
+            const int64_t HVn = HV, Ssz = g.ssm_state_size;
+            const int64_t qkv_n = T * (2 * (int64_t)g.ssm_k_heads + HVn) * Ssz;
+            const int64_t gate_n = T * HVn, z_n = T * HVn * Ssz;
+            std::vector<float> gf(gate_n), bf(gate_n);
+            cudaMemcpy(gf.data(), m.gate, (size_t) gate_n * 4, cudaMemcpyDeviceToHost);
+            cudaMemcpy(bf.data(), m.beta, (size_t) gate_n * 4, cudaMemcpyDeviceToHost);
+            int64_t nfg = 0, nfb = 0;
+            for (int64_t i = 0; i < gate_n; ++i) { if (!std::isfinite(gf[i])) ++nfg; if (!std::isfinite(bf[i])) ++nfb; }
+            basalt::log::info("tap", "gdn-layer gi=%lld T=%lld pre: state-m=%lld state-c=%lld qkv=%lld gate=%lld beta=%lld z=%lld",
+                              (long long) gdn_index, (long long) T, (long long) nfm, (long long) nfc,
+                              (long long) nan_bf16(m.qkv, qkv_n), (long long) nfg, (long long) nfb,
+                              (long long) nan_bf16((const uint16_t*)m.z, z_n));
         }
     }
     if (!g.native_dense) {
