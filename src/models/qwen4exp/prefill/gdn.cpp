@@ -65,24 +65,25 @@ bool Prefill::Run::Chunk::gdn(const core::LayerView& v) {
             // the gates/beta (fp32 planes); the bf16 qkv/z get a cheap first-NaN scan via widening
             auto nan_bf16 = [&](const uint16_t* p, int64_t n) {
                 int64_t c = 0;
-                for (int64_t i = 0; i < n; ++i) {
-                    const float f = __bfloat162float(p[i]);
-                    if (!std::isfinite(f)) ++c;
-                }
+                const int64_t lim = n < 8192 ? n : 8192;   // SAFETY clamp: a wrong dim must not fault the serve
+                for (int64_t i = 0; i < lim; ++i)
+                    if (!std::isfinite(__bfloat162float(p[i]))) ++c;
                 return c;
             };
             const int64_t HVn = HV, Ssz = g.ssm_state_size;
             const int64_t qkv_n = T * (2 * (int64_t)g.ssm_k_heads + HVn) * Ssz;
             const int64_t gate_n = T * HVn, z_n = T * HVn * Ssz;
-            std::vector<float> gf(gate_n), bf(gate_n);
-            cudaMemcpy(gf.data(), m.gate, (size_t) gate_n * 4, cudaMemcpyDeviceToHost);
-            cudaMemcpy(bf.data(), m.beta, (size_t) gate_n * 4, cudaMemcpyDeviceToHost);
+            const int64_t glim = gate_n < 8192 ? gate_n : 8192;
+            std::vector<float> gf(glim), bf(glim);
+            cudaMemcpy(gf.data(), m.gate, (size_t) glim * 4, cudaMemcpyDeviceToHost);
+            cudaMemcpy(bf.data(), m.beta, (size_t) glim * 4, cudaMemcpyDeviceToHost);
             int64_t nfg = 0, nfb = 0;
-            for (int64_t i = 0; i < gate_n; ++i) { if (!std::isfinite(gf[i])) ++nfg; if (!std::isfinite(bf[i])) ++nfb; }
-            basalt::log::info("tap", "gdn-layer gi=%lld T=%lld pre: state-m=%lld state-c=%lld qkv=%lld gate=%lld beta=%lld z=%lld",
+            for (int64_t i = 0; i < glim; ++i) { if (!std::isfinite(gf[i])) ++nfg; if (!std::isfinite(bf[i])) ++nfb; }
+            basalt::log::info("tap", "gdn-layer gi=%lld T=%lld pre: state-m=%lld state-c=%lld qkv=%lld/%lld gate=%lld/%lld beta=%lld z=%lld/%lld",
                               (long long) gdn_index, (long long) T, (long long) nfm, (long long) nfc,
-                              (long long) nan_bf16(m.qkv, qkv_n), (long long) nfg, (long long) nfb,
-                              (long long) nan_bf16((const uint16_t*)m.z, z_n));
+                              (long long) nan_bf16(m.qkv, qkv_n), (long long) qkv_n,
+                              (long long) nfg, (long long) glim, (long long) nfb,
+                              (long long) nan_bf16((const uint16_t*)m.z, z_n), (long long) z_n);
         }
     }
     if (!g.native_dense) {
