@@ -1280,7 +1280,10 @@ void recurrence_impl(float* state, float* history, const In* qkv, const float* c
             cudaDeviceGetAttribute(&n, cudaDevAttrMultiProcessorCount, dev);
             sms[dev].store(n, std::memory_order_relaxed);
         }
-        switch (pick_stripe(HV, n)) {
+        const int stripe = pick_stripe(HV, n);   // DIAGNOSTIC (round-12): GLM experiment #1 -- log the chosen width once (LIVE host copy; the #else twin at :1331 is dead on the host pass)
+        static bool stripe_logged = false;
+        if (!stripe_logged) { stripe_logged = true; basalt::log::info("gdn", "chunk stripe width: DV=%d (SMs=%d, HV=%d)", stripe, n, HV); }
+        switch (stripe) {
         case 8: launch_chunk<In, HV, 8>(state, history, qkv, conv_w, qk, ctl, y, (int) T, dev, s); break;
         case 16: launch_chunk<In, HV, 16>(state, history, qkv, conv_w, qk, ctl, y, (int) T, dev, s); break;
         case 32: launch_chunk<In, HV, 32>(state, history, qkv, conv_w, qk, ctl, y, (int) T, dev, s); break;
