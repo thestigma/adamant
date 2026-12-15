@@ -1,0 +1,57 @@
+<!-- hermes_session=local-13511f41906d804e632e22937c1e1e4f17240e07917c9b379967625991868785 created=2026-12-15 purpose="Git-tracked defect registry for the rebase line" -->
+# Known issues — Adamant rebase line
+
+Living registry of OPEN and PARTIALLY-FIXED defects found while running the sm_86/sm_89 rebase.
+One row per issue, detail section below. Convention (mirrors `loop-port-run/deviations.md`):
+this file is the durable index; full evidence stays in the linked run reports.
+
+| ID | Severity | Status | One-line | Found by |
+|----|----------|--------|----------|--------|
+| KI-1 | **HIGH** | **OPEN** (crash half fixed; corruption unfixed) | multi-slot `batch_rec_` graph capture garbles BOTH slots from token 0 (Goal-2 signature on the capture route) | stress S8 (12-15) |
+| KI-2 | HIGH | **OPEN — unreproduced** | 240K request: engine logs `done end=stop` but HTTP response never delivered (client hangs; lane stays healthy) | stress S4 (12-15) |
+| KI-3 | MEDIUM | **OPEN** | greedy determinism diverges cold (`cache_n=0`) vs cached (`cache_n>0`) prefill — same prompt/seed/temp 0 | stress S6 (12-15) |
+| KI-4 | LOW | **OPEN** (likely upstream-by-design) | `stop` strings, `min_tokens`, `ignore_eos` silently ignored on `/v1/chat/completions` | stress S12 (12-15) |
+| KI-5 | MEDIUM | **OPEN** (prior) | `--vision off` ≈ 2.3x text-decode penalty vs `--vision dynamic` (no vision work either way) | fix-verify session (12-15) |
+| KI-6 | LOW | **OPEN** (prior, ticketed) | session `resume`: turn 2 quotes its own question as "your first message" | goal2 session (12-14) |
+| KI-7 | LOW | **OPEN** (ticketed) | QSA `idx_pooled_stride=1536` (l=3) — separate audit never a Goal-2 condition | round-7 |
+
+**Fixed (tracked here for completeness):**
+- GDN one-launch `a.o`-null stale-q8_1 coherence — `de11ced7`, verified flag-free (12-15).
+- `load_stage` NTH-stride uninitialized smem (>64-token prefill NaN) — `7ee19c55`, verified (12-15).
+- `batch_rec_` call-site `ra.o=null` loud refusal → `std::exit(1)` — `504901d1` (12-15). *Note: this fixed only the crash symptom of KI-1; the underlying capture-route corruption remains.*
+
+---
+
+## KI-1 — multi-slot `batch_rec_` graph-capture corruption (HIGH, OPEN)
+- **Symptom:** two simultaneous requests on one serve → both slots produce output garbled **from token 0**: `·`-collapse, CJK contamination (`是真的ret`, `jiajiajia`), `word×209` cycling, stop-ratio 0.0. Single-in-flight serving is unaffected.
+- **Mechanism so far:** `batch_rec_` = CUDA-graph capture of batch windows (`batch_capture.cpp:39`). On `de11ced7` the route passed `ra.o=null` (`record_gdn.cpp:134` missed call site) → the new loud refusal (`gdn_window.cu:1075`) killed the engine. After the `504901d1` one-liner, the route runs but produces the **original Goal-2 stale-output signature** — the two-launch-pair fix does not cover `rec_seg_split_kernel`'s capture path.
+- **Repro:** `conc2` arm in `temp/stress-1215/` (`req-conc-a/b.json`, two parallel `req-stress.bat`); deterministic on `fix-verified-1215b`.
+- **Evidence:** `rebase-run/STRESS-1215-results-2026-12-15.md` §2.2; raw `temp/stress-1215/out/stress-s8b-conc-*.out`.
+- **Disposition:** the next code session's first bug. Suspect the `if constexpr(!SPLIT)` epilogue class inside the batch kernel, or capture-time state-plane aliasing.
+
+## KI-2 — 240K response never delivered (HIGH, unreproduced)
+- **Symptom:** engine logs `s8 done pp=240055 … end=stop`, but the client's curl hangs indefinitely (0-byte output); the stall watchdog does not fire (engine `busy=false` exempts it, `protocol.cpp:497`); the lane serves the NEXT request normally (6.7 s).
+- **Seen on:** `de11ced7`, once. **Not reproduced** on `504901d1` (identical 240K/32 request delivered in 66.7 s).
+- **Suspect area:** serve frontend non-stream path (`serve/handler.py` `_openai` → `openai_collect` → `primed(monitor.capture(...))`).
+- **Disposition:** keep armed; on recurrence capture frontend thread state mid-hang before killing.
+
+## KI-3 — cold vs cached prefill divergence at greedy (MEDIUM)
+- **Symptom:** same prompt, same engine lifetime, `temperature=0` + `seed=1234`: the `cache_n=0` run and the `cache_n=60` run produce different text. Warm↔warm repeats are byte-identical (sha-verified), so it is not a race — it is prefill-path numerics (cached-prefix reuse vs full re-read).
+- **Doc correction:** the `de11ced7`-era note "same-knob runs are deterministic (pair vs pair2 sha256)" holds **within** a cache regime, not **across** cold↔warm. The rebase's own warning (`no one algorithm … a chunk's bits may depend on its width`) names the mechanism class.
+- **Evidence:** `STRESS-1215-results-2026-12-15.md` §2.3; `out/stress-s6*.out`.
+
+## KI-4 — `stop` / `min_tokens` / `ignore_eos` ignored (LOW)
+- **Symptom:** `stop:["seven"]` → counts to 10, `finish_reason=stop`, `stop_sequence=None`; `min_tokens=64` + `ignore_eos=true` → 27 tokens. Matches the documented Strata/llama.cpp-family silent-ignore behavior; API-contract gap, not a coherence defect.
+- **Evidence:** `out/stress-s12-*.out`.
+
+## KI-5 — `--vision off` decode penalty (MEDIUM, prior)
+- 2,000-token tail plateau: `dynamic` 62.3 t/s vs `off` 26.6 t/s, identical hit/placement — a text-only request does no vision work either way. Full elimination table: ledger §"2,000-token re-measurement". Stress rule: pin `--vision dynamic` on all arms.
+
+## KI-6 — `resume` history self-quote (LOW, prior)
+- Turn 2 on a resumed session quotes its OWN question as "your first message". Re-confirmed unchanged on `504901d1` (stress S9). Separate history-path ticket.
+
+## KI-7 — QSA `idx_pooled_stride=1536` (LOW)
+- l=3 stride audit; round-7 reconciliation: never a Goal-2 condition. Own ticket, open.
+
+---
+*Registry maintained by: rebase sessions. Update the Status column on fix; move to the Fixed list with the commit id. GitHub Issues on `thestigma/adamant` can mirror these rows if/when issue-tracking is enabled on the fork — this file stays the source of truth (works offline, diffable, agent-readable).*
