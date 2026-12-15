@@ -1,9 +1,13 @@
 <!-- hermes_session=local-13511f41906d804e632e22937c1e1e4f17240e07917c9b379967625991868785 created=2026-12-15 purpose="Git-tracked defect registry for the rebase line" -->
 # Known issues — Adamant rebase line
 
+> **Canonical registry:** `Research/Inference engines/Adamant/loop-port-run/bug-index.md` (project convention, B-series).
+> This git-tracked file mirrors the stress-1215 findings as **KI-1..7 = B7..B13** so the code tree carries the index offline; keep both in sync on status changes (update `bug-index.md` first, mirror here).
+> Related prior finding: **B6** (serve layer doesn't propagate request `seed`) is the same determinism family as KI-3/B9 — cross-reference before root-causing.
+
 Living registry of OPEN and PARTIALLY-FIXED defects found while running the sm_86/sm_89 rebase.
 One row per issue, detail section below. Convention (mirrors `loop-port-run/deviations.md`):
-this file is the durable index; full evidence stays in the linked run reports.
+the index is durable; full evidence stays in the linked run reports.
 
 | ID | Severity | Status | One-line | Found by |
 |----|----------|--------|----------|--------|
