@@ -85,7 +85,7 @@ bool Prefill::Run::Chunk::gdn(const core::LayerView& v) {
                               (long long) nfg, (long long) glim, (long long) nfb);
             auto nan_bf16 = [&](const uint16_t* p, int64_t n) {
                 int64_t c = 0;
-                const int64_t lim = n < 8192 ? n : 8192;
+                const int64_t lim = n < 512 ? n : 512;   // leading-only: cannot cross any row allocation
                 if (!p) return (int64_t)-1;   // null operand: report -1, never deref
                 for (int64_t i = 0; i < lim; ++i)
                     if (!std::isfinite(__bfloat162float(p[i]))) ++c;
@@ -93,10 +93,10 @@ bool Prefill::Run::Chunk::gdn(const core::LayerView& v) {
             };
             const int64_t qkv_row = (2 * (int64_t)g.ssm_k_heads + HVn) * Ssz;
             const int64_t z_row = HVn * Ssz;
-            basalt::log::info("tap", "gdn-layer gi=%lld T=%lld pre-ops: qkv=%lld/%lld z=%lld/%lld (row-scan)",
+            basalt::log::info("tap", "gdn-layer gi=%lld T=%lld pre-ops: qkv=%lld/512 z=%lld/512 (leading-scan)",
                               (long long) gdn_index, (long long) T,
-                              (long long) nan_bf16(m.qkv, qkv_row), (long long) qkv_row,
-                              (long long) nan_bf16((const uint16_t*)m.z, z_row), (long long) z_row);
+                              (long long) nan_bf16(m.qkv, qkv_row),
+                              (long long) nan_bf16((const uint16_t*)m.z, z_row));
         }
     }
     if (!g.native_dense) {
