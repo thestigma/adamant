@@ -126,6 +126,10 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
         ra.dt = (const float*) wdt->data; ra.ssm_a = (const float*) wsa->data; ra.z = v_.z_;
         ra.gamma = (const float*) wnm->data; ra.h = hb; ra.gate = gate; ra.beta = beta; ra.yq = v_.xq_;
         ra.C = (int) C; ra.n_embd = (int) N; ra.h_k = (int) HK; ra.h_v = (int) HV; ra.eps = EPS; ra.gate_act = gate_act;
+        ra.o = v_.y_;   // the one-launch body's raw-y writer: a null a.o silently skips the epilogue (the goal-2 bug
+                        // class -- dec_gdn_rec/dec_gdn_rec_seg now refuse it). Missed call site of de11ced7: the
+                        // batch_rec_ graph-capture route at :101 forwards this ra to dec_gdn_rec_seg (stress-1215
+                        // S8: two simultaneous requests -> capture -> std::exit(1) 'invalid arguments').
         {
             PdlScope pr(pdl);
             rec(ra);
