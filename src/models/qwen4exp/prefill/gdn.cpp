@@ -70,28 +70,32 @@ bool Prefill::Run::Chunk::gdn(const core::LayerView& v) {
             int64_t nfm = 0, nfc = 0;
             for (int64_t i = 0; i < gdn_floats; ++i)
                 if (!std::isfinite(blk[i])) { if (i < rec) ++nfm; else ++nfc; }
-            // operand census: qkv (T*(2*HK+1)*HV*128 bf16 as f32 count of NaN is done on the float view of
-            // the gates/beta (fp32 planes); the bf16 qkv/z get a cheap first-NaN scan via widening
-            auto nan_bf16 = [&](const uint16_t* p, int64_t n) {
-                int64_t c = 0;
-                const int64_t lim = n < 8192 ? n : 8192;   // SAFETY clamp: a wrong dim must not fault the serve
-                for (int64_t i = 0; i < lim; ++i)
-                    if (!std::isfinite(__bfloat162float(p[i]))) ++c;
-                return c;
-            };
             const int64_t HVn = HV, Ssz = g.ssm_state_size;
-            const int64_t qkv_n = T * (2 * (int64_t)g.ssm_k_heads + HVn) * Ssz;
-            const int64_t gate_n = T * HVn, z_n = T * HVn * Ssz;
+            const int64_t gate_n = T * HVn;
             const int64_t glim = gate_n < 8192 ? gate_n : 8192;
             std::vector<float> gf(glim), bf(glim);
             cudaMemcpy(gf.data(), m.gate, (size_t) glim * 4, cudaMemcpyDeviceToHost);
             cudaMemcpy(bf.data(), m.beta, (size_t) glim * 4, cudaMemcpyDeviceToHost);
             int64_t nfg = 0, nfb = 0;
             for (int64_t i = 0; i < glim; ++i) { if (!std::isfinite(gf[i])) ++nfg; if (!std::isfinite(bf[i])) ++nfb; }
-            basalt::log::info("tap", "gdn-layer gi=%lld T=%lld pre: state-m=%lld state-c=%lld qkv=%lld/%lld gate=%lld/%lld beta=%lld z=%lld/%lld",
+            // LOG FIRST (state/gate/beta are proven-safe); the bf16 operand scan follows in a second
+            // line, so a null m.qkv/m.z cannot eat the state census.
+            basalt::log::info("tap", "gdn-layer gi=%lld T=%lld pre: state-m=%lld state-c=%lld gate=%lld/%lld beta=%lld",
                               (long long) gdn_index, (long long) T, (long long) nfm, (long long) nfc,
+                              (long long) nfg, (long long) glim, (long long) nfb);
+            auto nan_bf16 = [&](const uint16_t* p, int64_t n) {
+                int64_t c = 0;
+                const int64_t lim = n < 8192 ? n : 8192;
+                if (!p) return (int64_t)-1;   // null operand: report -1, never deref
+                for (int64_t i = 0; i < lim; ++i)
+                    if (!std::isfinite(__bfloat162float(p[i]))) ++c;
+                return c;
+            };
+            const int64_t qkv_n = T * (2 * (int64_t)g.ssm_k_heads + HVn) * Ssz;
+            const int64_t z_n = T * HVn * Ssz;
+            basalt::log::info("tap", "gdn-layer gi=%lld T=%lld pre-ops: qkv=%lld/%lld z=%lld/%lld",
+                              (long long) gdn_index, (long long) T,
                               (long long) nan_bf16(m.qkv, qkv_n), (long long) qkv_n,
-                              (long long) nfg, (long long) glim, (long long) nfb,
                               (long long) nan_bf16((const uint16_t*)m.z, z_n), (long long) z_n);
         }
     }
