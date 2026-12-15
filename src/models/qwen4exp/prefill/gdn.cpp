@@ -93,10 +93,8 @@ bool Prefill::Run::Chunk::gdn(const core::LayerView& v) {
             };
             const int64_t qkv_row = (2 * (int64_t)g.ssm_k_heads + HVn) * Ssz;
             const int64_t z_row = HVn * Ssz;
-            basalt::log::info("tap", "gdn-layer gi=%lld T=%lld pre-ops: qkv=%lld/512 z=%lld/512 (leading-scan)",
-                              (long long) gdn_index, (long long) T,
-                              (long long) nan_bf16(m.qkv, qkv_row),
-                              (long long) nan_bf16((const uint16_t*)m.z, z_row));
+            basalt::log::info("tap", "gdn-layer gi=%lld T=%lld pre-ops: qkv=%p z=%p k=%p wc=%p (no deref)",
+                              (long long) gdn_index, (long long) T, (void*)m.qkv, (void*)m.z, (void*)m.gdn_work, (void*)wc->data);
         }
     }
     if (!g.native_dense) {
