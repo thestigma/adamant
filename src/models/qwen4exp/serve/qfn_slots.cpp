@@ -62,7 +62,10 @@ bool QfnEngine::zero_slot(int b, std::string& e) {
         // word that is neither ~12.07f nor a plausible state value carries the writer's footprint.
         // UNITS FIX (round-8 reply-2): z.gdn is BYTES -- the earlier z.gdn*4 overran the plane
         // past its end into the take()-carved QSA/moe regions (the sticky invalid-argument).
-        if (!o.dump_tap.empty() && u.gdn_state != nullptr) {
+        // ROUND-13c: `--exp e4_sentinel=0` disables the fill at RUNTIME (same binary) so
+        // state_sos becomes cross-tree comparable -- with the sentinel ON, the rebase's
+        // state_sos (~6e4) is literally 12.07^2 x count, masking the true plane values.
+        if (!o.dump_tap.empty() && u.gdn_state != nullptr && basalt::core::exp_flag("e4_sentinel", 1) == 1) {
             basalt::core::ConversationStateSizes zs;
             std::string ze;
             if (basalt::core::conversation_state_sizes(g, zs, ze)) {
