@@ -48,8 +48,14 @@ bool Prefill::Run::Chunk::gdn(const core::LayerView& v) {
     gdn_gates(m.ab, (const float*) wdt->data, (const float*) wsa->data, m.gate, m.beta, T, m.cs, (int) HV);
     const basalt::kernels::GdnGate act = g.gdn_gate_silu ? basalt::kernels::GdnGate::Silu : basalt::kernels::GdnGate::Sigmoid;
     const int64_t K = HV * g.ssm_state_size;
-    // DIAGNOSTIC (round-11b, TEMPORARY): witness BEFORE the native_dense branch -- census the
-    // state block + conv tail regardless of which recurrence variant runs (and log the flag).
+    // DIAGNOSTIC (round-11e, TEMPORARY): UNCONDITIONAL probe -- is Chunk::gdn reached, with what T,
+    // and does getenv see the watch flag? (statics count per (T,env) tuple; total cap 12 lines)
+    {
+        static int probe = 0;
+        static const char* e = getenv("ADAMANT_GDN_LAYER_WATCH");
+        if (probe++ < 12)
+            basalt::log::info("tap", "gdn-probe T=%lld env=%s", (long long) T, e ? e : "(null)");
+    }
     if (getenv("ADAMANT_GDN_LAYER_WATCH") && (T == 65 || T == 68 || T == 78 || T == 64)) {
         static int seen65 = 0, seen68 = 0, seen78 = 0, seen64 = 0;
         int& seen = T == 65 ? seen65 : T == 68 ? seen68 : T == 78 ? seen78 : seen64;
