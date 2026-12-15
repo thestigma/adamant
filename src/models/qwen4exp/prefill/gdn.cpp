@@ -52,9 +52,12 @@ bool Prefill::Run::Chunk::gdn(const core::LayerView& v) {
     // and does getenv see the watch flag? (statics count per (T,env) tuple; total cap 12 lines)
     {
         static int probe = 0;
+        static int64_t lastT = -1;
         static const char* e = getenv("ADAMANT_GDN_LAYER_WATCH");
-        if (probe++ < 12)
+        if (probe++ < 200 && T != lastT) {
+            lastT = T;
             basalt::log::info("tap", "gdn-probe T=%lld env=%s", (long long) T, e ? e : "(null)");
+        }
     }
     if (getenv("ADAMANT_GDN_LAYER_WATCH") && (T == 65 || T == 68 || T == 78 || T == 64)) {
         static int seen65 = 0, seen68 = 0, seen78 = 0, seen64 = 0;
