@@ -994,6 +994,7 @@ void dec_gdn_tap_witness(TapWitness* w, const void* p, int64_t n_bytes, int whic
     else if (which == 1) tap_xor_kernel<<<blocks, 256, 0, (cudaStream_t) stream>>>((const uint32_t*) p, nw, &w->xq_post);
     else if (which == 2) tap_sos_kernel<<<blocks, 256, 0, (cudaStream_t) stream>>>((const float*) p, n_bytes / 4, &w->y_sos);
     else if (which == 3) tap_sos_kernel<<<blocks, 256, 0, (cudaStream_t) stream>>>((const float*) p, n_bytes / 4, &w->z_sos);
+    else if (which == 5) { if (n_bytes >= 4) cudaMemcpyAsync(&w->state_head, p, 4, cudaMemcpyDeviceToHost, (cudaStream_t) stream); }   // DIAGNOSTIC: raw bits of the buffer's first float (state-head fingerprint)
     else                 tap_sos_kernel<<<blocks, 256, 0, (cudaStream_t) stream>>>((const float*) p, n_bytes / 4, &w->state_sos);
 }
 void dec_gdn_tap_witness_reset(TapWitness* w, void* stream) { tap_reset_kernel<<<1, 1, 0, (cudaStream_t) stream>>>(w); }

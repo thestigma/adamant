@@ -443,6 +443,16 @@ void Verifier::tap(int layer, int half, int phase, int T) {
         tap_witness_pending_ = true;
         tap_w_xq_pre_ = tap_w_xq_post_ = tap_w_y_ = tap_w_z_ = tap_w_state_ = std::numeric_limits<float>::quiet_NaN();
         if (tap_witness_dev_ != nullptr) basalt::kernels::dec_gdn_tap_witness_reset(tap_witness_dev_, cs_);
+        // DIAGNOSTIC (TEMPORARY, round 13): the post-reset accumulator into the arena tail
+        // (floats [SLOTS*stride .. +8]: 5 words + padding) -- in-graph, so EVERY record's
+        // header can read its own window's witnesses offline. Proves the reset fires per window.
+        if (tap_witness_dev_ != nullptr) {
+            copy_from_mapped(tap_host_ + 9 * (int64_t) tap_stride_, (const float*) tap_witness_dev_, 12, cs_);
+            static bool once_t1 = false;
+            if (!once_t1) { once_t1 = true;
+                basalt::log::info("verify geom", "tap stamp phase1: tail=%p dev=%p stride=%d",
+                                  (void*) (tap_host_ + 9 * (int64_t) tap_stride_), (void*) tap_witness_dev_, tap_stride_); }
+        }
     }
     // DIAGNOSTIC (TEMPORARY): the round-6 in-graph cudaMemcpyAsync D2H proved dead on replay
     // (round 5/6: recorded memset + memcpys leave the pinned arena zero), so the taps use
@@ -461,6 +471,13 @@ void Verifier::tap(int layer, int half, int phase, int T) {
         copy_from_mapped(p, phase == 3 ? inj_ : inj2_, (int64_t) T * HC, cs_); p += T * HC;
         copy_from_mapped(p, lo_, (int64_t) T * LR, cs_); p += T * LR;
         copy_from_mapped(p, mixed_, (int64_t) T * N, cs_);
+        // DIAGNOSTIC (TEMPORARY, round 13): the FINAL per-window witness stamp -- the
+        // l=1 phase-3 read0 is the first tap seam AFTER all l=0 gdn() witness writes
+        // (xq_pre, state, z, y, xq_post), so the tail holds this window's final
+        // accumulator. (record_layer only ever calls phase 3 at layer 1 -- a layer==0
+        // gate here would be dead code, as round 13 proved.)
+        if (layer == 1 && phase == 3 && tap_witness_dev_ != nullptr)
+            copy_from_mapped(tap_host_ + 9 * (int64_t) tap_stride_, (const float*) tap_witness_dev_, 12, cs_);
     }
 }
 
@@ -511,15 +528,24 @@ bool Verifier::run_end(int32_t* out, std::string& err) {
         // in-range window rewrites it).
         if (last_pos0_ > tap_max_base_) { ++tap_id_; }
         else {
-        // DIAGNOSTIC (TEMPORARY): the round-7 witness — a LIVE D2H of the device accumulator
-        // after the cs_ sync (the weights dump's proven mechanism, not an in-graph node).
+        // DIAGNOSTIC (TEMPORARY): the round-13 per-record witness -- the header reads the
+        // arena TAIL the graph stamped (post-reset at phase 1, final at phase 3). The
+        // round-12 live D2H remained as a fallback for the first record if no tail stamp
+        // was captured (NaN tail = 'never set' -> keep the live-read host members).
         if (tap_witness_pending_ && tap_witness_dev_ != nullptr) {
             basalt::kernels::TapWitness tw{};
             if (cudaMemcpy(&tw, tap_witness_dev_, sizeof tw, cudaMemcpyDeviceToHost) == cudaSuccess) {
                 tap_w_xq_pre_ = *(const float*) &tw.xq_pre; tap_w_xq_post_ = *(const float*) &tw.xq_post;
-                tap_w_y_ = tw.y_sos; tap_w_z_ = tw.z_sos; tap_w_state_ = tw.state_sos;
+                tap_w_y_ = tw.y_sos; tap_w_z_ = tw.z_sos; tap_w_state_ = tw.state_sos; tap_w_state_head_ = tw.state_head;
             }
             tap_witness_pending_ = false;
+        }
+        const float* tail = tap_host_ + 9 * (int64_t) tap_stride_;
+        if (((uint32_t) *(const int32_t*) tail) != 0 || tail[1] != 0.f || tail[2] != 0.f ||
+            tail[3] != 0.f || tail[4] != 0.f) {   // a stamped window's accumulator is never all-zero words
+            tap_w_xq_pre_ = tail[0]; tap_w_xq_post_ = tail[1];
+            tap_w_y_ = tail[2]; tap_w_z_ = tail[3]; tap_w_state_ = tail[4];
+            tap_w_state_head_ = (uint32_t) *(const int32_t*) (tail + 5);   // round-13c: state[0] raw bits
         }
         for (int64_t i = 0; i < total; ++i) {
             const uint32_t u = (uint32_t) tap_host_[i];
@@ -530,7 +556,7 @@ bool Verifier::run_end(int32_t* out, std::string& err) {
                                (int32_t) ar_on(), (int32_t) g.gdn_gate_silu,
                                (int32_t) ss_->qsa_states[ss_->qsa_primary()].idx_pooled_stride,
                                (int32_t) g.idx_key_dim, (int32_t) tap_max_base_, (int32_t) last_tokens_[0],
-                               0, 0, (int32_t) bad,
+                               0, (int32_t) tap_w_state_head_, (int32_t) bad,   // [19] round-13c: state[0] raw bits at the l=0 seam
                                /*[21..25] float bit patterns: rms(xq_) pre/post, rms(y_), rms(z_), rms(state)*/
                                (int32_t) *reinterpret_cast<const uint32_t*>(&tap_w_xq_pre_),
                                (int32_t) *reinterpret_cast<const uint32_t*>(&tap_w_xq_post_),
@@ -539,7 +565,9 @@ bool Verifier::run_end(int32_t* out, std::string& err) {
                                (int32_t) *reinterpret_cast<const uint32_t*>(&tap_w_state_)};
         if (FILE* f = std::fopen(dump_tap_path_.c_str(), "ab")) {
             std::fwrite(h, sizeof h, 1, f);
-            std::fwrite(tap_host_, sizeof(float), (size_t) total, f);
+            // round 13: the arena is 9*stride SLOTS + an 8-float witness tail; the flush
+            // must cover BOTH or the in-graph stamps never reach the file.
+            std::fwrite(tap_host_, sizeof(float), (size_t) total + 12, f);   // round-13c: +12-float tail (5 witnesses + state_head + padding)
             std::fclose(f);
         } else {
             basalt::log::error("verify geom", "tap flush: cannot open %s", dump_tap_path_.c_str());

@@ -422,11 +422,13 @@ public:
             // expert_source.cpp:962) -- a Default-alloc pinned pointer is an illegal access
             // mid-window (round 7: the engine died after ~69 windows, pristine before its
             // first flush -> 0-byte tap.bin).
-            if (cudaHostAlloc((void**) &tap_host_, (size_t) (1 + 2 * 4) * tap_stride_ * 4,
+            if (cudaHostAlloc((void**) &tap_host_, (size_t) ((1 + 2 * 4) * tap_stride_ + 12) * 4,
                               cudaHostAllocMapped | cudaHostAllocPortable) != cudaSuccess) {
                 tap_host_ = nullptr;
                 dump_tap_path_.clear();
             } else {
+                std::memset(tap_host_, 0, (size_t) ((1 + 2 * 4) * tap_stride_ + 12) * 4);   // round 13: an unstamped
+                // witness tail must read all-zero, never allocator garbage
                 // DIAGNOSTIC (TEMPORARY): drop any window graphs captured before the arena
                 // existed (they hold no tap nodes). A no-op at the startup hook -- parity
                 // with the control tree, whose request-time hook can race the first window.
@@ -835,6 +837,7 @@ private:
     bool tap_weights_done_ = false;             ///< DIAGNOSTIC (TEMPORARY): the one-shot weight dump flag
     /// DIAGNOSTIC (TEMPORARY): round-7 header witnesses [21..25]; set by the l=0 gdn() seam.
     float tap_w_xq_pre_ = 0.f, tap_w_xq_post_ = 0.f, tap_w_y_ = 0.f, tap_w_z_ = 0.f, tap_w_state_ = 0.f;
+    uint32_t tap_w_state_head_ = 0;   // DIAGNOSTIC (round-13c): raw bits of state[0] at the l=0 seam (header [19])
     bool tap_witness_pending_ = false;          ///< armed at the phase-1 tap, read at the phase-2 tap
     basalt::kernels::TapWitness* tap_witness_dev_ = nullptr;   ///< the device accumulator (cudaMalloc'd once)
     /// DIAGNOSTIC (TEMPORARY): record one phase of one layer into the arena slot (a no-op when off).

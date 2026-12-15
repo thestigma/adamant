@@ -913,6 +913,22 @@ __device__ __forceinline__ void load_stage(Stage<In, DV>& st, const In* __restri
     // the block has fewer than NTH threads and whole stage ranges are never staged (at DV=32:
     // q/k token rows 8..15 and all of prefix/suffix stay uninitialized shared memory).
     // DV=64 gives ISSUERS == NTH, i.e. the previous behavior, unchanged.
+    //
+    // !! PITFALL / BASELINE-ASSUMPTION CORRECTION (goal-2 investigation, 2026-12-14/15):
+    // This NTH-stride defect is NOT rebase-introduced -- it exists in the OFFICIAL Basalt
+    // sm_86 fallback path (`#if __CUDA_ARCH__ >= 900` guards a separate, correct sm_90+
+    // implementation). Upstream Basalt targets Blackwell-only, so this branch is effectively
+    // DEAD CODE there: it compiles in CI but never executes on a supported GPU, which is why
+    // the flaw has never "manifested" upstream. Adamant is the first project to actually RUN
+    // this path (that is the whole point of the sm_89/sm_86 port), so Adamant inherits latent
+    // upstream defects in untested branches. LESSON: a rebase baseline (even the exact
+    // upstream commit we fork from) must not be assumed error-free in code paths the
+    // upstream hardware matrix never exercises -- the same rule applies to any ported
+    // fallback path (the sm_86 rec_kernel's a.o-guard class, and this stride bug, are both
+    // in that category). Symptom here: uninitialized shared decay vectors (prefix/suffix)
+    // multiplied into the GDN state per chunk -> NaN state plane (~99.5%) on prompts over
+    // 64 tokens -> deterministic '!'-collapse. Found by expert source-read (GLM) after our
+    // own ring-overwrite theory was refuted by the same #if-branch reading (ST=2, not ST=4).
     constexpr int ISSUERS = (DV / 8) * 32;
     constexpr int PER_ROW = DV * (int) sizeof(In) / 16, EL = 16 / (int) sizeof(In);   // 16-byte pieces a row, values a piece
     const QkChunk* qsrc = qk + (int64_t) (head % HK) * chunks;

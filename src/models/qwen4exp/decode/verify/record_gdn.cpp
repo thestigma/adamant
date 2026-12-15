@@ -148,6 +148,19 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
                 kernels::dec_gdn_tap_witness(v_.tap_witness_dev_, v_.xq_, wb, 0, cs);
                 kernels::dec_gdn_tap_witness(v_.tap_witness_dev_, state, 4096 * 4, 4, cs);
                 kernels::dec_gdn_tap_witness(v_.tap_witness_dev_, v_.z_, 4096 * 4, 3, cs);
+                kernels::dec_gdn_tap_witness(v_.tap_witness_dev_, state, 4, 5, cs);   // DIAGNOSTIC: state[0] raw bits (slice-offset fingerprint)
+            }
+            // DIAGNOSTIC (TEMPORARY, round 13): GLM's decisive state-address check -- the
+            // decode-side computed slice base vs the prefill-side pointer gdn_recurrence
+            // received (matching printf in prefill/gdn.cpp). Same address + zero sos =
+            // zero_slot's doing (session.cpp:293), not a reader offset bug.
+            if (l == 0) {
+                static bool once_state_addr = false;
+                if (!once_state_addr) {
+                    once_state_addr = true;
+                    basalt::log::info("verify geom", "state addr decode: gi=%lld ord0=%lld floats=%lld -> %p",
+                                      (long long) gi, (long long) ss.gdn_ord0, (long long) gdn_floats, (void*) state);
+                }
             }
             PdlScope pr(pdl);
             rec(ra);
