@@ -14,7 +14,7 @@ the index is durable; full evidence stays in the linked run reports.
 | KI-1 | **HIGH** | **OPEN** (crash half fixed; corruption unfixed) | multi-slot `batch_rec_` graph capture garbles BOTH slots from token 0 (Goal-2 signature on the capture route) | stress S8 (12-15) |
 | KI-2 | HIGH | **OPEN — unreproduced** | 240K request: engine logs `done end=stop` but HTTP response never delivered (client hangs; lane stays healthy) | stress S4 (12-15) |
 | KI-3 | MEDIUM | **OPEN** | greedy determinism diverges cold (`cache_n=0`) vs cached (`cache_n>0`) prefill — same prompt/seed/temp 0 | stress S6 (12-15) |
-| KI-4 | LOW | **OPEN** (likely upstream-by-design) | `stop` strings, `min_tokens`, `ignore_eos` silently ignored on `/v1/chat/completions` | stress S12 (12-15) |
+| KI-4 | LOW | **FIXED** `345771b0` (12-16) + `stop` half `not-machinery` | `min_tokens`/`ignore_eos` now a named 400; `stop` was never broken (S12 asked for the word `seven`, model emits digit `7`) | stress S12 (12-15) |
 | KI-5 | MEDIUM | **OPEN** (prior) | `--vision off` ≈ 2.3x text-decode penalty vs `--vision dynamic` (no vision work either way) | fix-verify session (12-15) |
 | KI-6 | LOW | **OPEN** (prior, ticketed) | session `resume`: turn 2 quotes its own question as "your first message" | goal2 session (12-14) |
 | KI-7 | LOW | **OPEN** (ticketed) | QSA `idx_pooled_stride=1536` (l=3) — separate audit never a Goal-2 condition | round-7 |
@@ -45,9 +45,9 @@ the index is durable; full evidence stays in the linked run reports.
 - **Doc correction:** the `de11ced7`-era note "same-knob runs are deterministic (pair vs pair2 sha256)" holds **within** a cache regime, not **across** cold↔warm. The rebase's own warning (`no one algorithm … a chunk's bits may depend on its width`) names the mechanism class.
 - **Evidence:** `STRESS-1215-results-2026-12-15.md` §2.3; `out/stress-s6*.out`.
 
-## KI-4 — `stop` / `min_tokens` / `ignore_eos` ignored (LOW)
-- **Symptom:** `stop:["seven"]` → counts to 10, `finish_reason=stop`, `stop_sequence=None`; `min_tokens=64` + `ignore_eos=true` → 27 tokens. Matches the documented Strata/llama.cpp-family silent-ignore behavior; API-contract gap, not a coherence defect.
-- **Evidence:** `out/stress-s12-*.out`.
+## KI-4 — `stop` / `min_tokens` / `ignore_eos` ignored (LOW) — SPLIT VERDICT
+- **`stop` = not-machinery:** the S12 arm (`req/req-stop.json`, `stop:["seven"]`) counted to 10 because the model emits the digit `7` — the literal stop string never appears in the text, so `StopMatcher` not firing + `finish_reason:"stop"` at EOS is correct OpenAI semantics. Re-proved live 12-16 on Strix 8097: `stop:["7"]` → `content:"1\n2\n3\n4\n5\n6\n"` (correct cut). The chat route feeds the same `req` dict into `svc.run` → `stop_strings(sampling)` (`service.py:1677`) as the raw route whose tests already prove hits (`test_raw_api :151-166`).
+- **`min_tokens`/`ignore_eos` = real contract gap, FIXED `345771b0`:** zero hits for either key across `serve/`, `engine/process.py`, `docs/` — the engine has no minimum-length or EOS-suppression knob, so the keys were silently dropped (`req-mintok.json`: `min_tokens:64` → 27 tokens). `checked_sampling` now raises a named 400 (mirrors the existing `mirostat: not supported` policy); all OpenAI-family + raw routes pass this single gate. Live-verified: `HTTP=400 {"error":{"type":"invalid_request_error","message":"min_tokens: not supported ..."}}` (`temp/stress-1215/out/rb4-mintok.out`).
 
 ## KI-5 — `--vision off` decode penalty (MEDIUM, prior)
 - 2,000-token tail plateau: `dynamic` 62.3 t/s vs `off` 26.6 t/s, identical hit/placement — a text-only request does no vision work either way. Full elimination table: ledger §"2,000-token re-measurement". Stress rule: pin `--vision dynamic` on all arms.
