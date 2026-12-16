@@ -16,7 +16,7 @@ the index is durable; full evidence stays in the linked run reports.
 | KI-3 | MEDIUM | **OPEN** | greedy determinism diverges cold (`cache_n=0`) vs cached (`cache_n>0`) prefill — same prompt/seed/temp 0 | stress S6 (12-15) |
 | KI-4 | LOW | **FIXED** `345771b0` (12-16) + `stop` half `not-machinery` | `min_tokens`/`ignore_eos` now a named 400; `stop` was never broken (S12 asked for the word `seven`, model emits digit `7`) | stress S12 (12-15) |
 | KI-5 | MEDIUM | **OPEN** (prior) | `--vision off` ≈ 2.3x text-decode penalty vs `--vision dynamic` (no vision work either way) | fix-verify session (12-15) |
-| KI-6 | LOW | **OPEN** (prior, ticketed) | session `resume`: turn 2 quotes its own question as "your first message" | goal2 session (12-14) |
+| KI-6 | LOW | **not-machinery** (12-16) | session `resume` "misquote" = stateless-protocol artifact: the arm sent `[turn2]` without history; one request WITH client history quotes turn-1 verbatim-correct | goal2 session (12-14) |
 | KI-7 | LOW | **OPEN** (ticketed) | QSA `idx_pooled_stride=1536` (l=3) — separate audit never a Goal-2 condition | round-7 |
 | KI-8 | MEDIUM | **OPEN** (fix finalized `b97813c3`, PR #1 Draft; push pending approval) | `--vision dynamic`/`cpu`/`<N>` lane dies permanently (`FileNotFoundError` on `%TEMP%\basalt-vision-<rand>\*`) after a Windows temp cleaner deletes the scratch dir mid-run | loop-port tree (12-15) |
 
@@ -52,8 +52,10 @@ the index is durable; full evidence stays in the linked run reports.
 ## KI-5 — `--vision off` decode penalty (MEDIUM, prior)
 - 2,000-token tail plateau: `dynamic` 62.3 t/s vs `off` 26.6 t/s, identical hit/placement — a text-only request does no vision work either way. Full elimination table: ledger §"2,000-token re-measurement". Stress rule: pin `--vision dynamic` on all arms.
 
-## KI-6 — `resume` history self-quote (LOW, prior)
-- Turn 2 on a resumed session quotes its OWN question as "your first message". Re-confirmed unchanged on `504901d1` (stress S9). Separate history-path ticket.
+## KI-6 — `resume` history self-quote (LOW) — not-machinery
+- Turn 2 on a "resumed" session quoted its OWN question as "your first message" (re-confirmed on `504901d1`, stress S9). **Root cause: no server defect.** OpenAI chat is stateless — the server maps `session_id` to KV slots (`process.py:461` `slot_owner`, `pick_slot`/`claim_slot`) but never stores the transcript; the S9 arm sent `messages=[turn2]` alone, and `prompt_tokens: 64` (identical to a fresh single-turn request) proves the model saw exactly one user message — quoting it as "your first" is literally correct.
+- **Discriminator (12-16, Strix 8097):** ONE request with the full client history (turn1 → assistant reply → "What was my first message? Quote it exactly", `req/req-rb6-clienthist.json`, `prompt_tokens: 119`, fresh `session_id`) → reasoning names turn-1 and the content quotes it **verbatim**. Multi-turn history works whenever the client sends it — the standard OpenAI contract.
+- **Evidence:** `out/stress-s9-resume-t{1,2}.out` (64-token tell), `out/rb6-clienthist.out`. Earlier "separate history-path ticket" framing retired.
 
 ## KI-7 — QSA `idx_pooled_stride=1536` (LOW)
 - l=3 stride audit; round-7 reconciliation: never a Goal-2 condition. Own ticket, open.
