@@ -15,7 +15,7 @@ the index is durable; full evidence stays in the linked run reports.
 | KI-2 | HIGH | **OPEN — unreproduced** | 240K request: engine logs `done end=stop` but HTTP response never delivered (client hangs; lane stays healthy) | stress S4 (12-15) |
 | KI-3 | MEDIUM | **OPEN** | greedy determinism diverges cold (`cache_n=0`) vs cached (`cache_n>0`) prefill — same prompt/seed/temp 0 | stress S6 (12-15) |
 | KI-4 | LOW | **FIXED** `345771b0` (12-16) + `stop` half `not-machinery` | `min_tokens`/`ignore_eos` now a named 400; `stop` was never broken (S12 asked for the word `seven`, model emits digit `7`) | stress S12 (12-15) |
-| KI-5 | MEDIUM | **OPEN** (prior) | `--vision off` ≈ 2.3x text-decode penalty vs `--vision dynamic` (no vision work either way) | fix-verify session (12-15) |
+| KI-5 | MEDIUM | **not-reproduced** (12-16) | `--vision off` 2.3x decode penalty does NOT reproduce on `5a9bd17b` with a code vehicle (off 27.7 / external 28.2 / dynamic 26.5, ±6%); historical 62.3 was prose-loop-confounded; UD31 inversion unverified, not disproved | fix-verify session (12-15) |
 | KI-6 | LOW | **not-machinery** (12-16) | session `resume` "misquote" = stateless-protocol artifact: the arm sent `[turn2]` without history; one request WITH client history quotes turn-1 verbatim-correct | goal2 session (12-14) |
 | KI-7 | LOW | **OPEN** (ticketed) | QSA `idx_pooled_stride=1536` (l=3) — separate audit never a Goal-2 condition | round-7 |
 | KI-8 | MEDIUM | **OPEN** (fix finalized + **pushed 12-16**, PR #1 Draft) | `--vision dynamic`/`cpu`/`<N>` lane dies permanently (`FileNotFoundError` on `%TEMP%\basalt-vision-<rand>\*`) after a Windows temp cleaner deletes the scratch dir mid-run | loop-port tree (12-15) |
