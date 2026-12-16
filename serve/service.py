@@ -1751,7 +1751,7 @@ class Service:
                     self.status["queued"] -= 1
                     self.waiting.pop(id(wait_key), None)
                 yield "done", {"finish": "cancel", "completion_tokens": 0, "reused": 0, "timings": None,
-                               "reasoning_tokens": 0}
+                               "reasoning_tokens": 0, "fid": st.get("fid", "")}   # RB2 armed: cancel exit
                 return
             # batch slots run requests concurrently, so no fifo
             turn = contextlib.ExitStack()
@@ -1778,7 +1778,7 @@ class Service:
                         self.status["queued"] -= 1
                         self.waiting.pop(id(wait_key), None)
                     yield "done", {"finish": "cancel", "completion_tokens": 0, "reused": 0, "timings": None,
-                                   "reasoning_tokens": 0}
+                                   "reasoning_tokens": 0, "fid": st.get("fid", "")}   # RB2 armed: cancel exit
                     return
             with turn:
                 try:
@@ -2317,6 +2317,12 @@ class Service:
                 "timings": timings, "reasoning_tokens": thinking_n, "prompt_tokens": len(ids)}
         if stops is not None and stops.hit is not None:
             done["stop_sequence"] = stops.hit
+        # RB2 armed checkpoint 1/3 (12-16, Sol-6.2 plan): THE PRIMARY chat-path terminal exit (the live
+        # lane exits HERE -- :2579 is a secondary tail). The earlier `done end=...` print proves the
+        # service reached cleanup, not that this event left; the adapter receipt (openai_chunks) and the
+        # handler collect/write logs correlate by fid.
+        done["fid"] = st.get("fid", "")
+        print(f"[server] rb2: fid={done['fid']} yield-done finish={finish} n={n}", flush=True)
         yield "done", done
 
 
