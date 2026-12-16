@@ -40,10 +40,12 @@ the index is durable; full evidence stays in the linked run reports.
 - **Suspect area:** serve frontend non-stream path (`serve/handler.py` `_openai` → `openai_collect` → `primed(monitor.capture(...))`).
 - **Disposition:** keep armed; on recurrence capture frontend thread state mid-hang before killing.
 
-## KI-3 — cold vs cached prefill divergence at greedy (MEDIUM)
+## KI-3 — cold vs cached prefill divergence at greedy (MEDIUM) — LOCALIZED
 - **Symptom:** same prompt, same engine lifetime, `temperature=0` + `seed=1234`: the `cache_n=0` run and the `cache_n=60` run produce different text. Warm↔warm repeats are byte-identical (sha-verified), so it is not a race — it is prefill-path numerics (cached-prefix reuse vs full re-read).
-- **Doc correction:** the `de11ced7`-era note "same-knob runs are deterministic (pair vs pair2 sha256)" holds **within** a cache regime, not **across** cold↔warm. The rebase's own warning (`no one algorithm … a chunk's bits may depend on its width`) names the mechanism class.
-- **Evidence:** `STRESS-1215-results-2026-12-15.md` §2.3; `out/stress-s6*.out`.
+- **Localized 12-16:** `pin_algo()` (`src/models/qwen4exp/prefill/gemm.cu:202-285`) — the split-K=1 filter (`:253`) or the `AlgoCheck` sweep over `PIN_PROBE={1,7,37,64,128,300,511,512,700,1024,2048,4096}` (`:263-276`) fails → `p.ok=false` → the `:278` warning fires **live for both shapes** (`6144x2560`, `640x2560`; captured in `C:\tools\adamant-logs\stress-1215-8097.log` 12-16) → every chunk width runs plain `cublasGemmEx`, whose heuristics pick width-dependent kernels/accumulation order: cold prefill chunks `512×n+rem`, cached prefill chunks only `rem` → same logical rows, different FP32 summation order → low-bit logit deltas flip a near-tie greedy argmax.
+- **Open unknown (fix session):** WHICH probe width rejects — needs an instrumented rebuild printing per-probe `AlgoCheck` status. If a single grid width is the blocker, extending/adjusting the grid or relaxing the split-K filter may restore `p.ok=true` → one pinned algorithm at every width → cold==warm bits by construction.
+- **Doc correction:** the `de11ced7`-era note "same-knob runs are deterministic (pair vs pair2 sha256)" holds **within** a cache regime, not **across** cold↔warm.
+- **Evidence:** `STRESS-1215-results-2026-12-15.md` §2.3; `out/stress-s6*.out`; live warning capture 12-16.
 
 ## KI-4 — `stop` / `min_tokens` / `ignore_eos` ignored (LOW) — SPLIT VERDICT
 - **`stop` = not-machinery:** the S12 arm (`req/req-stop.json`, `stop:["seven"]`) counted to 10 because the model emits the digit `7` — the literal stop string never appears in the text, so `StopMatcher` not firing + `finish_reason:"stop"` at EOS is correct OpenAI semantics. Re-proved live 12-16 on Strix 8097: `stop:["7"]` → `content:"1\n2\n3\n4\n5\n6\n"` (correct cut). The chat route feeds the same `req` dict into `svc.run` → `stop_strings(sampling)` (`service.py:1677`) as the raw route whose tests already prove hits (`test_raw_api :151-166`).
