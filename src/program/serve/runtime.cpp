@@ -127,6 +127,10 @@ bool Runtime::capture_check(basalt::model::ModelSession& s, int64_t to, ConvChec
     c.source = source;
     c.ids.assign(ids, ids + to);
     c.imgs = std::move(imgs);
+    static uint64_t g_capture_seq = 0;   // DIAGNOSTIC (TEMPORARY, RB3 round-2 12-16): producer identity
+    c.capture_id = ++g_capture_seq;
+    basalt::log::info("basalt serve", "rb3diag: CAPTURE id=%llu depth=%lld source=%d",
+                      (unsigned long long) c.capture_id, (long long) to, (int) source);
     basalt::core::RunningState rs;
     state_refused = false;
     if (const basalt::model::Result r = s.running_state(to, true, rs); !r.ok()) {

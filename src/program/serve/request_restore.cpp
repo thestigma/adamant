@@ -356,8 +356,14 @@ Flow Request::restore() {
                 runtime_.live = slot_ck->ids;
                 runtime_.checks.push_back(*slot_ck);   // the main session's chain has it now
                 runtime_.checks.back().used = ++runtime_.check_clock;
+                // DIAGNOSTIC (TEMPORARY, RB3 round-2 12-16, Sol-6.2 session 3)
+                basalt::log::info("basalt batch", "rb3diag: MOUNT kind=slot-checkpoint dest=%d src_slot=%d cap=%llu depth=%lld",
+                                  (int) slot_b, slot_source, (unsigned long long) slot_ck->capture_id,
+                                  (long long) slot_tokens);
             } else {
                 runtime_.live = runtime_.bs[(size_t) slot_source].ids;
+                basalt::log::info("basalt batch", "rb3diag: MOUNT kind=slot-live dest=%d src_slot=%d depth=%lld",
+                                  (int) slot_b, slot_source, (long long) slot_tokens);   // DIAGNOSTIC (TEMPORARY)
             }
             runtime_.live_imgs = slot_ck != nullptr ? slot_ck->imgs : runtime_.bs[(size_t) slot_source].imgs;
             resume = slot_tokens;
@@ -381,6 +387,11 @@ Flow Request::restore() {
         runtime_.checks.clear();
         for (const ConvCheckpoint& c : incoming->checkpoints)
             if ((int64_t) c.ids.size() <= in_tokens) runtime_.checks.push_back(c);
+        // DIAGNOSTIC (TEMPORARY, RB3 round-2 12-16): caps adopted from a parked conversation
+        if (!runtime_.checks.empty())
+            basalt::log::info("basalt serve", "rb3diag: MOUNT kind=incoming-lent dest=%d cap=%llu depth=%lld n=%zu",
+                              (int) slot_b, (unsigned long long) runtime_.checks.back().capture_id,
+                              (long long) in_tokens, runtime_.checks.size());
         runtime_.cvec_cached = incoming->cvec;
         resume = in_tokens;
         from_live = in_live;
@@ -423,6 +434,10 @@ Flow Request::restore() {
         ConvCheckpoint* c = nullptr;
         for (ConvCheckpoint& k : runtime_.checks) if ((int64_t) k.ids.size() == resume) c = &k;
         if (c != nullptr) c->used = ++runtime_.check_clock;   // mounting through it is the use LRU counts
+        // DIAGNOSTIC (TEMPORARY, RB3 round-2 12-16, Sol-6.2 session 3): which checkpoint generation was mounted
+        basalt::log::info("basalt serve", "rb3diag: MOUNT kind=%s dest=%d cap=%llu depth=%lld",
+                          resume == 0 ? "cold" : (c != nullptr ? "checkpoint" : "MISSING"), (int) slot_b,
+                          c != nullptr ? (unsigned long long) c->capture_id : 0ULL, (long long) resume);
         if (c == nullptr || !checkpoint_mount(*c)) {
             std::printf("ERR restoring a conversation checkpoint failed\n");
             return Flow::error;
