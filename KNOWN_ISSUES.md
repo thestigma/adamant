@@ -69,4 +69,4 @@ the index is durable; full evidence stays in the linked run reports.
 - **Disposition:** pushed 12-16 (approval); finalize + merge once the rebase engine is stable (serve-layer only — no collision with sm_86 kernel work).
 
 ---
-*Registry maintained by: rebase sessions. Update the Status column on fix; move to the Fixed list with the commit id. GitHub Issues on `thestigma/adamant` can mirror these rows if/when issue-tracking is enabled on the fork — this file stays the source of truth (works offline, diffable, agent-readable).*
+*Registry maintained by: rebase sessions. Update the Status column on fix; move to the Fixed list with the commit id. Suite health (12-16): `serve/tests` = 1877 ran, **10F+34E, 52 skipped — identical name-sets on `d89bcd4d` (pre-RB4) and `d293f0ee`** — pre-existing Windows-environment failures (tokenizer `ImportError`s, process/signal plumbing), `known-tooling`; `345771b0` adds zero regressions. GitHub Issues on `thestigma/adamant` can mirror these rows if/when issue-tracking is enabled on the fork — this file stays the source of truth (works offline, diffable, agent-readable).*
