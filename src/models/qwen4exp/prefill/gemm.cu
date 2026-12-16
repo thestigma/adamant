@@ -226,13 +226,25 @@ Pinned& pinned(int type, int64_t N, int64_t K, int64_t ldy, size_t ws) {
     cudaGetDevice(&cur);
     cudaSetDevice(0);                       // the heuristic of the card that must define the bits
     if (g_pin_lt == nullptr && cublasLtCreate(&g_pin_lt) != CUBLAS_STATUS_SUCCESS) g_pin_lt = nullptr;
+    // DIAGNOSTIC (TEMPORARY, RB3 12-16 step 2): the `ok &&` short-circuit chain hides WHICH init step
+    // zeroed ok (the observed `ok-before=0` precedes `got=1`, so a create/desc step failed). Log each.
+    if (g_pin_lt == nullptr)
+        basalt::log::warn("basalt", "prefill gemm pin_algo (DIAG2): %lld x %lld: cublasLtCreate FAILED (handle null)",
+                          (long long) N, (long long) K);
     const cudaDataType_t dt = (cudaDataType_t) type;
     const cublasOperation_t ta = CUBLAS_OP_T, tb = CUBLAS_OP_N;
-    bool ok = g_pin_lt != nullptr &&
-              cublasLtMatmulDescCreate(&p.op, CUBLAS_COMPUTE_32F, CUDA_R_32F) == CUBLAS_STATUS_SUCCESS &&
-              cublasLtMatmulDescSetAttribute(p.op, CUBLASLT_MATMUL_DESC_TRANSA, &ta, sizeof ta) == CUBLAS_STATUS_SUCCESS &&
-              cublasLtMatmulDescSetAttribute(p.op, CUBLASLT_MATMUL_DESC_TRANSB, &tb, sizeof tb) == CUBLAS_STATUS_SUCCESS &&
-              cublasLtMatrixLayoutCreate(&p.a, dt, (uint64_t) K, (uint64_t) N, K) == CUBLAS_STATUS_SUCCESS;
+    const cublasStatus_t s1 = cublasLtMatmulDescCreate(&p.op, CUBLAS_COMPUTE_32F, CUDA_R_32F);
+    const cublasStatus_t s2 = s1 == CUBLAS_STATUS_SUCCESS
+        ? cublasLtMatmulDescSetAttribute(p.op, CUBLASLT_MATMUL_DESC_TRANSA, &ta, sizeof ta) : s1;
+    const cublasStatus_t s3 = s2 == CUBLAS_STATUS_SUCCESS
+        ? cublasLtMatmulDescSetAttribute(p.op, CUBLASLT_MATMUL_DESC_TRANSB, &tb, sizeof tb) : s2;
+    const cublasStatus_t s4 = s3 == CUBLAS_STATUS_SUCCESS
+        ? cublasLtMatrixLayoutCreate(&p.a, dt, (uint64_t) K, (uint64_t) N, K) : s3;
+    if (s4 != CUBLAS_STATUS_SUCCESS)
+        basalt::log::warn("basalt", "prefill gemm pin_algo (DIAG2): %lld x %lld: init chain failed at status %d "
+                                    "(desc %d transA %d transB %d layoutA %d)", (long long) N, (long long) K,
+                          (int) s4, (int) s1, (int) s2, (int) s3, (int) s4);
+    bool ok = g_pin_lt != nullptr && s4 == CUBLAS_STATUS_SUCCESS;
     cublasLtMatrixLayout_t b = nullptr, c = nullptr;
     cublasLtMatmulPreference_t pref = nullptr;
     ok = ok && cublasLtMatrixLayoutCreate(&b, dt, (uint64_t) K, (uint64_t) PIN_T, K) == CUBLAS_STATUS_SUCCESS &&
@@ -243,7 +255,15 @@ Pinned& pinned(int type, int64_t N, int64_t K, int64_t ldy, size_t ws) {
     cublasLtMatmulHeuristicResult_t rs[16]{};
     int got = 0;
     bool found = false;
-    if (ok) ok = cublasLtMatmulAlgoGetHeuristic(g_pin_lt, p.op, p.a, b, c, c, pref, 16, rs, &got) == CUBLAS_STATUS_SUCCESS;
+    if (ok) {
+        const cublasStatus_t hs = cublasLtMatmulAlgoGetHeuristic(g_pin_lt, p.op, p.a, b, c, c, pref, 16, rs, &got);
+        // DIAGNOSTIC (TEMPORARY, RB3 12-16 step 2): got=1 with rs[0].state != SUCCESS would blind the
+        // split-K scan; log the raw heuristic count + first entry state.
+        basalt::log::warn("basalt", "prefill gemm pin_algo (DIAG2): %lld x %lld: GetHeuristic status=%d got=%d "
+                                    "rs[0].state=%d ws0=%zu", (long long) N, (long long) K, (int) hs, got,
+                          (int) rs[0].state, (size_t) rs[0].workspaceSize);
+        ok = hs == CUBLAS_STATUS_SUCCESS;
+    }
     for (int i = 0; ok && i < got && !found; i++) {    // the best that keeps the K reduction in one pass
         int sp = 0;
         size_t ret = 0;
