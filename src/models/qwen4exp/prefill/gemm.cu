@@ -262,9 +262,10 @@ Pinned& pinned(int type, int64_t N, int64_t K, int64_t ldy, size_t ws) {
     ok = ok && found;                       // no split-K 1 candidate: every width takes cublasGemmEx
     // DIAGNOSTIC (TEMPORARY, RB3 fix session 12-16): which gate failed -- no split-K=1 candidate in the
     // top-16 heuristics, or a specific PIN_PROBE width rejecting the chosen algorithm at AlgoCheck?
-    if (ok && !found)
+    if (!found)
         basalt::log::warn("basalt", "prefill gemm pin_algo (DIAG): %lld x %lld: no split-K=1 candidate among %d "
-                                    "heuristics (ws<=%zu)", (long long) N, (long long) K, got, ws);
+                                    "heuristics (ws<=%zu, ok-before=%d)", (long long) N, (long long) K, got, ws,
+                          ok ? 1 : 0);
     for (int64_t t : PIN_PROBE) {           // the same algorithm has to be valid at every width
         if (!ok) break;
         cublasLtMatrixLayout_t bt = nullptr, ct = nullptr;
