@@ -130,8 +130,8 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
         const bool ex = T < 9 && exec_[T], exn = T < 9 && exec_nr_[T];
         const bool st = T < 9 && stale_[T], stn = T < 9 && stale_nr_[T];
         const char* cls = (ex || exn) ? ((st || stn) ? "stale" : "replay") : "missing";
-        basalt::log::info("basalt verify", "rb3diag: GRAPH slot=%d pos0=%lld T=%d ar_off=%lld staged=%d exec=%d exec_nr=%d stale=%d stale_nr=%d class=%s",
-                          (int) ss_.slot_id, (long long) pos0, T, (long long) ar_off_, staged_ ? 1 : 0,
+        basalt::log::info("basalt verify", "rb3diag: GRAPH pos0=%lld T=%d ar_off=%lld staged=%d exec=%d exec_nr=%d stale=%d stale_nr=%d class=%s",
+                          (long long) pos0, T, (long long) ar_off_, staged_ ? 1 : 0,
                           ex ? 1 : 0, exn ? 1 : 0, st ? 1 : 0, stn ? 1 : 0, cls);
     }
     if (!capture(T, err) || !capture_commit(err)) return false;
