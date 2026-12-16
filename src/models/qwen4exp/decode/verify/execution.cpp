@@ -688,7 +688,7 @@ bool Verifier::run_end(int32_t* out, std::string& err) {
     for (int t = 0; t < T; ++t) out[t] = ((volatile int32_t*) h_out_)[t];
     // DIAGNOSTIC (TEMPORARY, RB3 round-2 12-16, Sol-6.2 session 3): the sampler-input row as recorded, at the
     // first divergent position. Post-pick host readback (no graph change); requires the interloper to survive.
-    if (pos0 == 68 && T == 1 && le_ == g.n_layers - 1) {
+    if (pos0 == 68 && T == 1 && le_ >= g.n_layers) {
         std::vector<float> row((size_t) n_vocab_);
         if (cudaMemcpy(row.data(), head_logits_, (size_t) n_vocab_ * sizeof(float), cudaMemcpyDeviceToHost) == cudaSuccess) {
             int t1 = 0, t2 = -1;
