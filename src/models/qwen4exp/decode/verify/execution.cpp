@@ -292,7 +292,13 @@ int Verifier::serve_poll(PoolMultiFn pool, void* user, std::string& err) {
             fl_.waiting = true;
             // the step-9 E1b fix: this branch is re-entered after every `return 0` spin slice --
             // re-stamping wait_t0 made every ring log 'observed at 0 ms'. Stamp once per flight.
-            if (fl_.spins == 0) fl_.wait_t0 = Clock::now();
+            // RB1-RB2 class fix (Sol-6.2 consult, 12-16): `fl_.spins` is NOT reset by run_begin()
+            // (:228-229 reset k/waiting only), so a ring that timed out or completed with a nonzero
+            // spin count left spins > 0; the NEXT flight's first wait saw spins != 0, skipped the
+            // stamp, inherited a stale wait_t0 -- and the 120 s watchdog fired within the same
+            // second ('verify: timed out at layer 0; 0 rings published', deterministic on round 2
+            // of a reused server). spins is cleared two lines below, so 'once per flight' holds.
+            fl_.wait_t0 = Clock::now();
             fl_.last_flush = Clock::now();
             fl_.spins = 0;
             progress_at("verify window: waiting for the GPU to reach layer", l);
