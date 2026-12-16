@@ -281,7 +281,46 @@ bool QfnEngine::slot_running_restored(int b, int64_t pos, const uint8_t* head, s
             }
         }
     }
-    return cards_idle("running state", e);
+    if (!cards_idle("running state", e)) return false;
+    // DIAGNOSTIC (TEMPORARY, RB3 round-2 12-16, Sol-6.2 session 3): hash the DESTINATION regions after the
+    // restore + fixup (post cards_idle, no running_state() call - it would solo_leave and re-bind state).
+    {
+        static uint64_t g_restore_seq = 0;
+        auto fnv = [](const void* p, size_t n) {
+            uint64_t mix = 1469598103934665603ULL;
+            const uint8_t* raw = (const uint8_t*)p;
+            for (size_t i = 0; i < n; ++i) { mix ^= raw[i]; mix *= 1099511628211ULL; }
+            return mix;
+        };
+        const int32_t* pv = u.ple_prev;
+        basalt::core::SessionState& m = stage_state(0, b);
+        {
+            const basalt::core::OnDevice on0(0);
+            std::vector<uint8_t> buf;
+            buf.resize(std::max<size_t>(z.gdn, std::max<size_t>(z.ple, std::max(z.dead, z.block_pos))));
+            size_t off = 0;
+            auto dev_hash = [&](const void* d, size_t n) {
+                cudaMemcpy(buf.data(), d, n, cudaMemcpyDeviceToHost);
+                return fnv(buf.data(), n);
+            };
+            const uint64_t hg = dev_hash(m.gdn_state, z.gdn);
+            const uint64_t hp = m.ple_hist ? dev_hash(m.ple_hist, z.ple) : 0;
+            uint64_t ht = 0, hd = 0, hb = 0, hpo = 0;
+            for (int64_t j = 0; j < m.qsa_alloc; ++j) {
+                const basalt::core::QsaState& st = m.qsa_states[m.qsa_ord0 + j];
+                if (z.tail)  ht ^= dev_hash(st.idx_tail, z.tail) * (uint64_t)(j + 1);
+                if (z.dead)  hd ^= dev_hash(st.idx_dead, z.dead) * (uint64_t)(j + 1);
+                if (z.block_pos) hb ^= dev_hash(st.idx_block_pos, z.block_pos) * (uint64_t)(j + 1);
+                if (z.dead)  hpo ^= dev_hash(st.idx_pooled + row * (size_t) st.idx_pooled_stride, z.dead) * (uint64_t)(j + 1);
+                (void)off;
+            }
+            basalt::log::info("basalt serve", "rb3diag: DEST seq=%llu slot=%d pos=%lld ple_prev=%d,%d gdn=%016llx ple=%016llx tail=%016llx dead=%016llx bpos=%016llx pooled=%016llx",
+                              (unsigned long long) ++g_restore_seq, (int) b, (long long) pos, pv[0], pv[1],
+                              (unsigned long long) hg, (unsigned long long) hp, (unsigned long long) ht,
+                              (unsigned long long) hd, (unsigned long long) hb, (unsigned long long) hpo);
+        }
+    }
+    return true;
 }
 
 // the cells: each stage's layers in turn, the main card's first, then the draft layer's
