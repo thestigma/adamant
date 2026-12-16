@@ -294,6 +294,8 @@ bool QfnEngine::slot_running_restored(int b, int64_t pos, const uint8_t* head, s
         };
         const int32_t* pv = u.ple_prev;
         basalt::core::SessionState& m = stage_state(0, b);
+        basalt::core::ConversationStateSizes z;   // (the fixup loop's `z` was block-scoped)
+        if (!basalt::core::conversation_session_sizes(g, m, z, e)) return false;
         {
             const basalt::core::OnDevice on0(0);
             std::vector<uint8_t> buf;
