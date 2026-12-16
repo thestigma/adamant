@@ -686,9 +686,9 @@ bool Verifier::run_end(int32_t* out, std::string& err) {
     }
     gm.mark(2);
     for (int t = 0; t < T; ++t) out[t] = ((volatile int32_t*) h_out_)[t];
-    // DIAGNOSTIC (TEMPORARY, RB3 round-2 12-16, Sol-6.2 session 3): the sampler-input row as recorded, at the
-    // first divergent position. Post-pick host readback (no graph change); requires the interloper to survive.
-    if (pos0 == 68 && T == 1 && le_ >= g.n_layers) {
+    // DIAGNOSTIC (TEMPORARY, RB3 round-2 12-16, Sol-6.2 session 3): the sampler-input row as recorded, rows 64-70
+    // (first numerical difference vs first VISIBLE difference). Post-pick host readback; interloper must survive.
+    if (pos0 >= 64 && pos0 <= 70 && T == 1 && le_ >= g.n_layers) {
         std::vector<float> row((size_t) n_vocab_);
         if (cudaMemcpy(row.data(), head_logits_, (size_t) n_vocab_ * sizeof(float), cudaMemcpyDeviceToHost) == cudaSuccess) {
             int t1 = 0, t2 = -1;
@@ -703,8 +703,8 @@ bool Verifier::run_end(int32_t* out, std::string& err) {
             std::memcpy(&b1, &row[t1], 4);
             if (t2 >= 0) std::memcpy(&b2, &row[t2], 4);
             std::memcpy(&b25, &row[25], 4); std::memcpy(&b579, &row[579], 4);
-            basalt::log::info("basalt verify", "rb3diag: ROW68 picked=%d hash=%016llx top1=%d:%08x top2=%d:%08x s25=%08x s579=%08x screened=%d biased=%d hist=%d",
-                              (int) out[0], (unsigned long long) mix, t1, b1, t2, b2, b25, b579,
+            basalt::log::info("basalt verify", "rb3diag: ROW pos=%lld picked=%d hash=%016llx top1=%d:%08x top2=%d:%08x s25=%08x s579=%08x screened=%d biased=%d hist=%d",
+                              (long long) pos0, (int) out[0], (unsigned long long) mix, t1, b1, t2, b2, b25, b579,
                               head_screened_ ? 1 : 0, sampling_.logit_bias != nullptr ? 1 : 0, hist_len_);
         }
     }
