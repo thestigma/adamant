@@ -33,6 +33,14 @@ bool QfnEngine::solo_enter(int b, int64_t pos) {
         constexpr uint64_t kSoloGraphBytes = 48ull << 20;
         const int sets = ver.solo_set_count();
         bool fresh = sets < kSoloSets;
+        // DIAGNOSTIC (TEMPORARY, RB3 round-2 12-16, Sol-6.2 session 3): expert residency BEFORE warming
+        auto res_fnv = [&](const char* tag) {
+            uint64_t mix = 1469598103934665603ULL;
+            for (size_t i = 0; i < host_res.size(); ++i) { mix ^= (uint64_t)(uint32_t) host_res[i]; mix *= 1099511628211ULL; }
+            basalt::log::info("basalt serve", "rb3diag: RES %s slot=%d sets=%d fresh=%d xcache_slots=%lld res=%016llx",
+                              tag, (int) b, sets, fresh ? 1 : 0, (long long) xcache.slots(), (unsigned long long) mix);
+        };
+        res_fnv("pre");
         if (fresh) {
             size_t fb = 0, tb = 0;
             basalt::core::gpu_mem_info(&fb, &tb);
@@ -43,6 +51,7 @@ bool QfnEngine::solo_enter(int b, int64_t pos) {
             if (!e.empty()) basalt::log::warn("basalt serve", "slot %d's solo windows: %s", b, e.c_str());
             return false;
         }
+        res_fnv("post");   // DIAGNOSTIC (TEMPORARY, RB3): residency AFTER warming (graph_room may shrink xcache)
     }
     if (!ver.bind_session(view, e) || (mtp_on && batch_spec && !mtp.use_store(b, e))) return false;
     if (mtp_on) mtp.set_ple_session(view);

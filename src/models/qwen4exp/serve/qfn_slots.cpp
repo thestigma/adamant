@@ -308,6 +308,8 @@ bool QfnEngine::slot_running_restored(int b, int64_t pos, const uint8_t* head, s
             const uint64_t hg = dev_hash(m.gdn_state, z.gdn);
             const uint64_t hp = m.ple_hist ? dev_hash(m.ple_hist, z.ple) : 0;
             uint64_t ht = 0, hd = 0, hb = 0, hpo = 0;
+            uint64_t hk = 0, hv = 0, hks = 0, hvs = 0, hpq = 0;   // DIAGNOSTIC: prefix K/V snapshot planes
+            int kvmode = -1, pmul = -1;
             for (int64_t j = 0; j < m.qsa_alloc; ++j) {
                 const basalt::core::QsaState& st = m.qsa_states[m.qsa_ord0 + j];
                 if (z.tail)  ht ^= dev_hash(st.idx_tail, z.tail) * (uint64_t)(j + 1);
@@ -315,11 +317,39 @@ bool QfnEngine::slot_running_restored(int b, int64_t pos, const uint8_t* head, s
                 if (z.block_pos) hb ^= dev_hash(st.idx_block_pos, z.block_pos) * (uint64_t)(j + 1);
                 if (z.dead)  hpo ^= dev_hash(st.idx_pooled + row * (size_t) st.idx_pooled_stride, z.dead) * (uint64_t)(j + 1);
                 (void)off;
+                // Sol-6.2 session 3 turn 7: the logical prefix K/V the attention reader addresses (grouped
+                // strides + host-pool authority handled by the snapshot helper itself; index=true includes the
+                // completed pooled rows). Fail visibly - never hash a stale buffer.
+                kvmode = st.kv_mode;
+                basalt::core::ConversationKv image;
+                std::string serr;
+                if (!basalt::core::conversation_kv_save(image, st, g, 64, true, serr)) {
+                    basalt::log::warn("basalt serve", "rb3diag: KV64 save FAILED slot=%d j=%lld: %s", (int) b, (long long) j, serr.c_str());
+                    return false;
+                }
+                auto buf_hash = [&](const basalt::core::ConversationBuffer& buf, size_t) {
+                    uint64_t mix = 1469598103934665603ULL;
+                    bool ok = true;
+                    const_cast<basalt::core::ConversationBuffer&>(buf).visit(0, buf.size(), [&](uint8_t* p, size_t n, size_t) {
+                        for (size_t i = 0; i < n; ++i) { mix ^= p[i]; mix *= 1099511628211ULL; }
+                        return ok;
+                    });
+                    return mix;
+                };
+                hk  ^= buf_hash(image.k, 0)       * (uint64_t)(j + 1);
+                hv  ^= buf_hash(image.v, 0)       * (uint64_t)(j + 1);
+                hks ^= buf_hash(image.k_scale, 0) * (uint64_t)(j + 1);
+                hvs ^= buf_hash(image.v_scale, 0) * (uint64_t)(j + 1);
+                hpq ^= buf_hash(image.pooled, 0)  * (uint64_t)(j + 1);
+                if (j == 0) pmul = (int) image.page_size;   // (page_mul lives in the layout; page_size surfaced here)
             }
-            basalt::log::info("basalt serve", "rb3diag: DEST seq=%llu slot=%d pos=%lld ple_prev=%d,%d gdn=%016llx ple=%016llx tail=%016llx dead=%016llx bpos=%016llx pooled=%016llx",
+            basalt::log::info("basalt serve", "rb3diag: DEST seq=%llu slot=%d pos=%lld ple_prev=%d,%d gdn=%016llx ple=%016llx tail=%016llx dead=%016llx bpos=%016llx pooled=%016llx kv=%d,%d kvK=%016llx kvV=%016llx ksc=%016llx vsc=%016llx kpq=%016llx",
                               (unsigned long long) ++g_restore_seq, (int) b, (long long) pos, pv[0], pv[1],
                               (unsigned long long) hg, (unsigned long long) hp, (unsigned long long) ht,
-                              (unsigned long long) hd, (unsigned long long) hb, (unsigned long long) hpo);
+                              (unsigned long long) hd, (unsigned long long) hb, (unsigned long long) hpo,
+                              kvmode, pmul,
+                              (unsigned long long) hk, (unsigned long long) hv, (unsigned long long) hks,
+                              (unsigned long long) hvs, (unsigned long long) hpq);
         }
     }
     return true;
