@@ -12,8 +12,8 @@ the index is durable; full evidence stays in the linked run reports.
 | ID | Severity | Status | One-line | Found by |
 |----|----------|--------|----------|--------|
 | KI-1 | **HIGH** | **FIXED** `ebd1721f`+`5a9bd17b` (12-16) | multi-slot `batch_rec_` capture garbled BOTH slots (missing norm on the pre-sm_90 seg branch) + false 120-s watchdog (stale `fl_.spins`); 3/3 `conc2` rounds coherent | stress S8 (12-15) |
-| KI-2 | HIGH | **OPEN — unreproduced** | 240K request: engine logs `done end=stop` but HTTP response never delivered (client hangs; lane stays healthy) | stress S4 (12-15) |
-| KI-3 | MEDIUM | **OPEN** | greedy determinism diverges cold (`cache_n=0`) vs cached (`cache_n>0`) prefill — same prompt/seed/temp 0 | stress S6 (12-15) |
+| KI-2 | HIGH | **OPEN — unreproduced (instrumented 12-16)** | 240K request: engine logs `done end=stop` but HTTP response never delivered (client hangs; lane stays healthy) — per-run `fid` now crosses yield/receipt/collect/write (`42ef2d7c`); a recurrence self-localizes from the lane log | stress S4 (12-15) |
+| KI-3 | MEDIUM | **OPEN** | greedy determinism diverges cold (`cache_n=0`) vs cached (`cache_n>0`) prefill — same prompt/seed/temp 0; `pin_algo()` DIAGNOSTIC per-probe logs committed `42ef2d7c`, pending a lane boot to name the failing width | stress S6 (12-15) |
 | KI-4 | LOW | **FIXED** `345771b0` (12-16) + `stop` half `not-machinery` | `min_tokens`/`ignore_eos` now a named 400; `stop` was never broken (S12 asked for the word `seven`, model emits digit `7`) | stress S12 (12-15) |
 | KI-5 | MEDIUM | **not-reproduced** (12-16) | `--vision off` 2.3x decode penalty does NOT reproduce on `5a9bd17b` with a code vehicle (off 27.7 / external 28.2 / dynamic 26.5, ±6%); historical 62.3 was prose-loop-confounded; UD31 inversion unverified, not disproved | fix-verify session (12-15) |
 | KI-6 | LOW | **not-machinery** (12-16) | session `resume` "misquote" = stateless-protocol artifact: the arm sent `[turn2]` without history; one request WITH client history quotes turn-1 verbatim-correct | goal2 session (12-14) |
