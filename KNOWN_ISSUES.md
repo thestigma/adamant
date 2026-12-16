@@ -11,7 +11,7 @@ the index is durable; full evidence stays in the linked run reports.
 
 | ID | Severity | Status | One-line | Found by |
 |----|----------|--------|----------|--------|
-| KI-1 | **HIGH** | **OPEN** (crash half fixed; corruption unfixed) | multi-slot `batch_rec_` graph capture garbles BOTH slots from token 0 (Goal-2 signature on the capture route) | stress S8 (12-15) |
+| KI-1 | **HIGH** | **FIXED** `ebd1721f`+`5a9bd17b` (12-16) | multi-slot `batch_rec_` capture garbled BOTH slots (missing norm on the pre-sm_90 seg branch) + false 120-s watchdog (stale `fl_.spins`); 3/3 `conc2` rounds coherent | stress S8 (12-15) |
 | KI-2 | HIGH | **OPEN — unreproduced** | 240K request: engine logs `done end=stop` but HTTP response never delivered (client hangs; lane stays healthy) | stress S4 (12-15) |
 | KI-3 | MEDIUM | **OPEN** | greedy determinism diverges cold (`cache_n=0`) vs cached (`cache_n>0`) prefill — same prompt/seed/temp 0 | stress S6 (12-15) |
 | KI-4 | LOW | **FIXED** `345771b0` (12-16) + `stop` half `not-machinery` | `min_tokens`/`ignore_eos` now a named 400; `stop` was never broken (S12 asked for the word `seven`, model emits digit `7`) | stress S12 (12-15) |
@@ -27,12 +27,11 @@ the index is durable; full evidence stays in the linked run reports.
 
 ---
 
-## KI-1 — multi-slot `batch_rec_` graph-capture corruption (HIGH, OPEN)
-- **Symptom:** two simultaneous requests on one serve → both slots produce output garbled **from token 0**: `·`-collapse, CJK contamination (`是真的ret`, `jiajiajia`), `word×209` cycling, stop-ratio 0.0. Single-in-flight serving is unaffected.
-- **Mechanism so far:** `batch_rec_` = CUDA-graph capture of batch windows (`batch_capture.cpp:39`). On `de11ced7` the route passed `ra.o=null` (`record_gdn.cpp:134` missed call site) → the new loud refusal (`gdn_window.cu:1075`) killed the engine. After the `504901d1` one-liner, the route runs but produces the **original Goal-2 stale-output signature** — the two-launch-pair fix does not cover `rec_seg_split_kernel`'s capture path.
-- **Repro:** `conc2` arm in `temp/stress-1215/` (`req-conc-a/b.json`, two parallel `req-stress.bat`); deterministic on `fix-verified-1215b`.
-- **Evidence:** `rebase-run/STRESS-1215-results-2026-12-15.md` §2.2; raw `temp/stress-1215/out/stress-s8b-conc-*.out`.
-- **Disposition (12-16 update):** solo 20-min pattern-match CLOSED with a ruled-out: the null-`a.o` class cannot produce this symptom — `504901d1`'s `:151 ra.o=v_.y_` covers the `:101` forwarding, and `dec_gdn_rec_seg` (`gdn_window.cu:1074-1077`) hard-`std::exit(1)`s on `!a.o` (a crash, not garbling). Remaining suspects: SPLIT epilogue reading capture-baked buffer addresses, `segb_`/`gi` state-plane aliasing across slots, PDL edges in a captured multi-slot graph. **Astra consult packet prepared:** `rebase-run/consult-rb1-2026-12-16/00-astra-packet.md` (numbers → verified status → ranked suspects → Q1-Q4 → source map @ `504901d1`). Next step: run the packet once the Astra tier is switched on.
+## KI-1 — multi-slot `batch_rec_` graph-capture corruption (HIGH) — FIXED
+- **Symptom:** two simultaneous requests on one serve → both slots garbled **from token 0** (`·`-collapse, CJK, `word×209` cycling, stop-ratio 0.0); single-in-flight unaffected. Deterministic `conc2` repro on `fix-verified-1215b`.
+- **Defect 1 (`ebd1721f`):** the `batch_rec_` branch (`record_gdn.cpp:101`) called `dec_gdn_rec_seg` and returned WITHOUT the gated RMS-norm + Q8_1 launch the non-batch two-launch pair always performs; on pre-sm_90 the segmented SPLIT kernel writes raw `o` (`v_.y_`) only, so `out_proj()` consumed the stale `v_.xq_` — the goal-2 epilogue-skip class on the CUDA-graph capture route. Fix: one `dec_gdn_rec_norm(ra_in, n, cs)` dependent launch, `#if BASALT_CUDA_CC < 90` (mirrors `gdn_window.cu:1033`'s SegK selection; sm_90+ fuses it).
+- **Defect 2 (`5a9bd17b`):** the round-2 `verify: timed out at layer 0; 0 rings published, host flag 0, mix 0/0 nt 1` engine death was a FALSE 120-s watchdog: `run_begin()` resets `fl_.k`/`fl_.waiting` but not `fl_.spins`, so a completed ring left `spins != 0`, the next flight skipped `if (fl_.spins == 0) wait_t0 = now()` and inherited the previous timestamp — firing within the same second. Fix: stamp unconditionally inside the `!fl_.waiting` block (E1b 'once per flight' preserved).
+- **Investigation:** Sol-6.2 consult (`rebase-run/consult-rb1-2026-12-16/`, 5 turns; null-`a.o` ruled out first, string-anchor forensics identified the solo-vs-batch log split, one-line timer diff delivered). **Verified:** 3/3 consecutive `conc2` rounds, one server lifetime, both slots coherent, batch-window capture logged at 03:32:49, zero post-fix timeouts (`out/rb2-r{1,2,3}-{a,b}.out`).
 
 ## KI-2 — 240K response never delivered (HIGH, unreproduced)
 - **Symptom:** engine logs `s8 done pp=240055 … end=stop`, but the client's curl hangs indefinitely (0-byte output); the stall watchdog does not fire (engine `busy=false` exempts it, `protocol.cpp:497`); the lane serves the NEXT request normally (6.7 s).
