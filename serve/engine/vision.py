@@ -405,14 +405,16 @@ class Vision:
         pins = []
         try:
             encoded = self._encode_pinned(images, pins)
-            combined = self.dir / f"req-{uuid.uuid4().hex[:12]}.sve"
-            try:
-                with open(combined, "wb") as f:
-                    for blob, _ in encoded:             # the bytes verified at the hit, not a second read of the file
-                        f.write(blob)
-            except BaseException:                       # no partial file is left behind
-                _unlink_quietly(combined)
-                raise
+            with self.lock:
+                self._ensure_dir()                                     # the cleaner may have struck between encode and combine
+                combined = self.dir / f"req-{uuid.uuid4().hex[:12]}.sve"
+                try:
+                    with open(combined, "wb") as f:
+                        for blob, _ in encoded:             # the bytes verified at the hit, not a second read of the file
+                            f.write(blob)
+                except BaseException:                       # no partial file is left behind
+                    _unlink_quietly(combined)
+                    raise
             return combined, [n for _, n in encoded]
         finally:
             with self.lock:
@@ -435,14 +437,16 @@ class Vision:
                     k += 1
                 else:
                     parts.append(self._encode_video(data, opts or {}, pins))   # (verified bytes, VideoRows)
-            combined = self.dir / f"req-{uuid.uuid4().hex[:12]}.sve"
-            try:
-                with open(combined, "wb") as f:
-                    for blob, _ in parts:
-                        f.write(blob)
-            except BaseException:
-                _unlink_quietly(combined)
-                raise
+            with self.lock:
+                self._ensure_dir()                                     # the cleaner may have struck between encode and combine
+                combined = self.dir / f"req-{uuid.uuid4().hex[:12]}.sve"
+                try:
+                    with open(combined, "wb") as f:
+                        for blob, _ in parts:
+                            f.write(blob)
+                except BaseException:
+                    _unlink_quietly(combined)
+                    raise
             return combined, [r for _, r in parts]
         finally:
             with self.lock:
@@ -457,6 +461,7 @@ class Vision:
         words = " ".join(f"{k}={opts[k]!r}" if isinstance(opts[k], float) else f"{k}={opts[k]}" for k in sorted(opts))
         key = hashlib.sha256(data + b"\0" + words.encode()).hexdigest()[:32]
         with self.lock:
+            self._ensure_dir()
             self._pin(key, pins)
             blob = self._read_verified(key)
             if blob is not None and key in self.videos:
