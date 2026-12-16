@@ -156,6 +156,13 @@ def openai_chunks(svc: Service, req: dict, ids, thinking, tools, max_new, cancel
             last["usage"] = None if include_usage else usage
             if x.get("timings"):
                 last["timings"] = x["timings"]          # llama.cpp's field: the speed its clients show
+            # RB2 armed checkpoint 2/3 (12-16): the adapter RECEIVED the service's terminal event
+            # (fid = the run's flight id from service.run's done dict); the id rides the final chunk so
+            # openai_collect can surface it for the handler's collect-return log (3/3).
+            fid = x.get("fid", "") if isinstance(x, dict) else ""
+            last["rb2_fid"] = fid
+            print(f"[server] rb2: fid={fid} cid={cid} adapter-received-done "
+                  f"finish={x['finish']} n={x['completion_tokens']}", flush=True)
             yield last
             if include_usage:                          # OpenAI's shape: the counts in a chunk of their own
                 yield {"id": cid, "object": "chat.completion.chunk", "created": created, "model": model,
@@ -212,6 +219,8 @@ def openai_collect(chunks) -> dict:
                 "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}}
     usage = last["usage"] if "usage" in last else {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
     out = {"id": last["id"], "object": "chat.completion", "created": last["created"], "model": last["model"],
+           # RB2 armed instrumentation (12-16): the flight id the adapter rode on its final chunk (:161).
+           "rb2_fid": last.get("rb2_fid", ""),
            "choices": [{"index": 0, "message": msg, "finish_reason": finish or "stop",
                         **({"logprobs": logprobs_part(lps, lps_reasoning, lps_tools)} if lps is not None else {})}],
            "usage": usage}

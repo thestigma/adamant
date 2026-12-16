@@ -260,15 +260,28 @@ Pinned& pinned(int type, int64_t N, int64_t K, int64_t ldy, size_t ws) {
     if (b != nullptr) cublasLtMatrixLayoutDestroy(b);
     if (c != nullptr) cublasLtMatrixLayoutDestroy(c);
     ok = ok && found;                       // no split-K 1 candidate: every width takes cublasGemmEx
+    // DIAGNOSTIC (TEMPORARY, RB3 fix session 12-16): which gate failed -- no split-K=1 candidate in the
+    // top-16 heuristics, or a specific PIN_PROBE width rejecting the chosen algorithm at AlgoCheck?
+    if (ok && !found)
+        basalt::log::warn("basalt", "prefill gemm pin_algo (DIAG): %lld x %lld: no split-K=1 candidate among %d "
+                                    "heuristics (ws<=%zu)", (long long) N, (long long) K, got, ws);
     for (int64_t t : PIN_PROBE) {           // the same algorithm has to be valid at every width
         if (!ok) break;
         cublasLtMatrixLayout_t bt = nullptr, ct = nullptr;
         if (cublasLtMatrixLayoutCreate(&bt, dt, (uint64_t) K, (uint64_t) t, K) != CUBLAS_STATUS_SUCCESS ||
             cublasLtMatrixLayoutCreate(&ct, CUDA_R_32F, (uint64_t) N, (uint64_t) t, ldy) != CUBLAS_STATUS_SUCCESS) {
             ok = false;
+            basalt::log::warn("basalt", "prefill gemm pin_algo (DIAG): %lld x %lld: layout create FAILED at probe "
+                                        "T=%lld", (long long) N, (long long) K, (long long) t);
         } else {
             cublasLtMatmulHeuristicResult_t chk{};
-            ok = cublasLtMatmulAlgoCheck(g_pin_lt, p.op, p.a, bt, ct, ct, &p.algo, &chk) == CUBLAS_STATUS_SUCCESS;
+            const cublasStatus_t cs = cublasLtMatmulAlgoCheck(g_pin_lt, p.op, p.a, bt, ct, ct, &p.algo, &chk);
+            if (cs != CUBLAS_STATUS_SUCCESS) {
+                ok = false;
+                basalt::log::warn("basalt", "prefill gemm pin_algo (DIAG): %lld x %lld: AlgoCheck REJECTED T=%lld "
+                                            "(status %d, ws %zu)", (long long) N, (long long) K, (long long) t,
+                                  (int) cs, (size_t) chk.workspaceSize);
+            }
         }
         if (bt != nullptr) cublasLtMatrixLayoutDestroy(bt);
         if (ct != nullptr) cublasLtMatrixLayoutDestroy(ct);

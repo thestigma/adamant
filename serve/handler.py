@@ -443,7 +443,15 @@ def make_handler(target: Service | Router):
                 self.send_header(k, v)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
-            self.wfile.write(body)
+            # RB2 armed checkpoint 3/3b (12-16): entry/exit + byte count around the HTTP body write -- if
+            # collect-returned fired but write-end is absent (or both fire yet the client still hangs),
+            # the localization is the HTTP write/framing layer, not the engine or the adapter.
+            if code == 200:
+                print(f"[server] rb2: http-write-begin bytes={len(body)}", flush=True)
+                self.wfile.write(body)
+                print(f"[server] rb2: http-write-end bytes={len(body)}", flush=True)
+            else:
+                self.wfile.write(body)
 
         def _died(self, e) -> str:
             """An engine error's message; the restart hint applies while the server runs."""
@@ -1032,7 +1040,14 @@ def make_handler(target: Service | Router):
                               session=self._session_id(req), live=self.live, include_usage=include_usage,
                               pin_session=self._pin_session()), "openai"), ids)
             if not req.get("stream"):
-                return self._json(200, openai_collect(chunks))
+                body = openai_collect(chunks)
+                # RB2 armed checkpoint 3/3 (12-16): the non-stream handler's collect RETURNED (the
+                # generator exhausted) -- if the adapter logged its receipt (2/3) but this line is
+                # absent, the hang is inside openai_collect's iterator exhaustion; if both fire but
+                # the client still hangs, the _json write logs below localize it to HTTP framing.
+                print(f"[server] rb2: fid={body.get('rb2_fid', '')} cid={body.get('id', '')} collect-returned",
+                      flush=True)
+                return self._json(200, body)
             self._sse()
             try:
                 for c in chunks:
