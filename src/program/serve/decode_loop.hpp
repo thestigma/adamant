@@ -238,6 +238,11 @@ Flow Request::decode_loop(B& b) {
             const basalt::core::trace::Scope es(basalt::core::trace::Site::emit, &emit_ms_w);
             for (int i = e0; i <= emit_a && produced_n < max_new && !eos; ++i) {
                 if (req_logprobs >= 0 && ppl == nullptr) std::printf("P%s\n", lp_fields[(size_t) i].c_str());
+                // DIAGNOSTIC (TEMPORARY, RB3 round-2 12-16, Sol-6.2 session 3): row provenance of the emitted token
+                std::printf("rb3diag: TROW solo slot=%d prod=%lld first_win=%d fold_p0=%lld n=%lld p=%lld T=%d i=%d pos=%lld win=%d out=%d\n",
+                            (int) slot_b, (long long) produced_n, first_win ? 1 : 0, (long long) fold_p0,
+                            (long long) n, (long long) p, T, i, (long long) (p + i), (int) window[(size_t) i],
+                            (int) outv[(size_t) i]);
                 std::printf("T %d\n", (int) outv[(size_t) i]);
                 basalt::core::progress_beat();
                 ++produced_n;

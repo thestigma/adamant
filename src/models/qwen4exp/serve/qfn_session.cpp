@@ -98,6 +98,9 @@ Result QfnSession::decode_window(const basalt::model::DecodeRequest& r) {
     std::string err;
     // a lone running slot takes the verifier's solo windows (captured graphs, no segment tables): faster than a batch window of one
     solo_win_ = e_.solo() || e_.solo_enter(b_, r.pos);
+    // DIAGNOSTIC (TEMPORARY, RB3 round-2 12-16, Sol-6.2 session 3): the ACTUAL verifier route per window
+    basalt::log::info("basalt serve", "rb3diag: ROUTE slot=%d pos=%lld n_tokens=%lld solo=%d",
+                      (int) b_, (long long) r.pos, (long long) r.n_tokens, solo_win_ ? 1 : 0);
     if (solo_win_) return e_.solo_window(b_, r);
     if (e_.turns) return {Status::Error, "qwen4exp: the slot's solo windows could not start (no room for their graphs?)"};
     if (r.pos == 0 && !e_.commit_settle(err)) return {Status::Error, err};

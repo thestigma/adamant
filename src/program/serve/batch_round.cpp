@@ -284,6 +284,10 @@ bool Runtime::slot_window_accept(int b, SlotWin& w) {
             basalt::protocol::emit_text("BP " + std::to_string(b) +
                                         logprob_fields(lp_rows.data() + (size_t) i * basalt::kernels::kLogprobStride, y, sl.lp_top) + "\n");
         sl.ids.push_back(i == 0 ? win_[0] : (w.tree_acc >= 0 ? out_[(size_t) i - 1] : win_[(size_t) i]));
+        // DIAGNOSTIC (TEMPORARY, RB3 round-2 12-16, Sol-6.2 session 3): row provenance of the emitted token
+        std::printf("rb3diag: TROW batch slot=%d prod=%lld pos=%lld T=%d i=%d row=%lld win=%d out=%d\n",
+                    (int) b, (long long) sl.produced, (long long) w.d.pos, (int) w.T, i,
+                    (long long) (w.d.pos + i), (int) win_[(size_t) i], (int) y);
         ++sl.produced;
         ++sl.p;
         sl.x = y;
