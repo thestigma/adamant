@@ -264,49 +264,72 @@ Pinned& pinned(int type, int64_t N, int64_t K, int64_t ldy, size_t ws) {
                           (int) rs[0].state, (size_t) rs[0].workspaceSize);
         ok = hs == CUBLAS_STATUS_SUCCESS;
     }
-    for (int i = 0; ok && i < got && !found; i++) {    // the best that keeps the K reduction in one pass
-        int sp = 0;
+    // RB3 fix candidate (Sol-6.2 session 2, option a): pass 0 = a NATIVE split-K=1/NONE heuristic entry,
+    // pass 1 = a copy of a returned config FORCED to split-K=1/NONE; the PIN_PROBE width sweep runs
+    // INSIDE selection so one rejected candidate no longer poisons the whole shape (the 07:34 trace:
+    // got=1, non-split-K -> found=false -> sweep never ran -> :291 -> per-width GemmEx). need_ws is the
+    // max checked workspace across widths. DIAGNOSTIC (TEMPORARY) logs the winning pass.
+    const uint32_t one = 1;
+    const uint32_t none = CUBLASLT_REDUCTION_SCHEME_NONE;
+    auto is_single_pass = [&](const cublasLtMatmulAlgo_t& algo) {
+        uint32_t sp = 0, red = 0;
         size_t ret = 0;
-        if (rs[i].state == CUBLAS_STATUS_SUCCESS && rs[i].workspaceSize <= ws &&
-            cublasLtMatmulAlgoConfigGetAttribute(&rs[i].algo, CUBLASLT_ALGO_CONFIG_SPLITK_NUM, &sp, sizeof sp, &ret) ==
-                CUBLAS_STATUS_SUCCESS &&
-            sp == 1) {
-            p.algo = rs[i].algo;
-            p.need_ws = rs[i].workspaceSize;
+        return cublasLtMatmulAlgoConfigGetAttribute(&algo, CUBLASLT_ALGO_CONFIG_SPLITK_NUM,
+                                                    &sp, sizeof sp, &ret) == CUBLAS_STATUS_SUCCESS &&
+               sp == one &&
+               cublasLtMatmulAlgoConfigGetAttribute(&algo, CUBLASLT_ALGO_CONFIG_REDUCTION_SCHEME,
+                                                    &red, sizeof red, &ret) == CUBLAS_STATUS_SUCCESS &&
+               red == none;
+    };
+    auto check_widths = [&](const cublasLtMatmulAlgo_t& algo, size_t& need_ws) {
+        need_ws = 0;
+        for (int64_t t : PIN_PROBE) {
+            cublasLtMatrixLayout_t bt = nullptr, ct = nullptr;
+            cublasLtMatmulHeuristicResult_t chk{};
+            const bool valid =
+                cublasLtMatrixLayoutCreate(&bt, dt, (uint64_t) K, (uint64_t) t, K) == CUBLAS_STATUS_SUCCESS &&
+                cublasLtMatrixLayoutCreate(&ct, CUDA_R_32F, (uint64_t) N, (uint64_t) t, ldy) ==
+                    CUBLAS_STATUS_SUCCESS &&
+                cublasLtMatmulAlgoCheck(g_pin_lt, p.op, p.a, bt, ct, ct, &algo, &chk) == CUBLAS_STATUS_SUCCESS &&
+                chk.state == CUBLAS_STATUS_SUCCESS && chk.workspaceSize <= ws;
+            if (bt != nullptr) cublasLtMatrixLayoutDestroy(bt);
+            if (ct != nullptr) cublasLtMatrixLayoutDestroy(ct);
+            if (!valid) return false;
+            if (chk.workspaceSize > need_ws) need_ws = chk.workspaceSize;
+        }
+        return true;
+    };
+    for (int pass = 0; ok && !found && pass < 2; ++pass) {
+        for (int i = 0; i < got && !found; ++i) {
+            if (rs[i].state != CUBLAS_STATUS_SUCCESS) continue;
+            cublasLtMatmulAlgo_t algo = rs[i].algo;
+            const bool native = is_single_pass(algo);
+            if (pass == 0 ? !native : native) continue;
+            if (!native &&
+                (cublasLtMatmulAlgoConfigSetAttribute(&algo, CUBLASLT_ALGO_CONFIG_SPLITK_NUM,
+                                                      &one, sizeof one) != CUBLAS_STATUS_SUCCESS ||
+                 cublasLtMatmulAlgoConfigSetAttribute(&algo, CUBLASLT_ALGO_CONFIG_REDUCTION_SCHEME,
+                                                      &none, sizeof none) != CUBLAS_STATUS_SUCCESS ||
+                 !is_single_pass(algo))) continue;
+            size_t need_ws = 0;
+            if (!check_widths(algo, need_ws)) continue;
+            p.algo = algo;
+            p.need_ws = need_ws;
             found = true;
+            if (pass == 1)
+                basalt::log::info("basalt", "prefill gemm pin_algo (DIAG): %lld x %lld: pinned FORCED split-K=1/NONE "
+                                            "copy of heuristic #%d (got=%d, ws<=%zu, need_ws=%zu)",
+                                  (long long) N, (long long) K, i, got, ws, need_ws);
         }
     }
     if (pref != nullptr) cublasLtMatmulPreferenceDestroy(pref);
     if (b != nullptr) cublasLtMatrixLayoutDestroy(b);
     if (c != nullptr) cublasLtMatrixLayoutDestroy(c);
     ok = ok && found;                       // no split-K 1 candidate: every width takes cublasGemmEx
-    // DIAGNOSTIC (TEMPORARY, RB3 fix session 12-16): which gate failed -- no split-K=1 candidate in the
-    // top-16 heuristics, or a specific PIN_PROBE width rejecting the chosen algorithm at AlgoCheck?
-    if (!found)
-        basalt::log::warn("basalt", "prefill gemm pin_algo (DIAG): %lld x %lld: no split-K=1 candidate among %d "
-                                    "heuristics (ws<=%zu, ok-before=%d)", (long long) N, (long long) K, got, ws,
-                          ok ? 1 : 0);
-    for (int64_t t : PIN_PROBE) {           // the same algorithm has to be valid at every width
-        if (!ok) break;
-        cublasLtMatrixLayout_t bt = nullptr, ct = nullptr;
-        if (cublasLtMatrixLayoutCreate(&bt, dt, (uint64_t) K, (uint64_t) t, K) != CUBLAS_STATUS_SUCCESS ||
-            cublasLtMatrixLayoutCreate(&ct, CUDA_R_32F, (uint64_t) N, (uint64_t) t, ldy) != CUBLAS_STATUS_SUCCESS) {
-            ok = false;
-            basalt::log::warn("basalt", "prefill gemm pin_algo (DIAG): %lld x %lld: layout create FAILED at probe "
-                                        "T=%lld", (long long) N, (long long) K, (long long) t);
-        } else {
-            cublasLtMatmulHeuristicResult_t chk{};
-            const cublasStatus_t cs = cublasLtMatmulAlgoCheck(g_pin_lt, p.op, p.a, bt, ct, ct, &p.algo, &chk);
-            if (cs != CUBLAS_STATUS_SUCCESS) {
-                ok = false;
-                basalt::log::warn("basalt", "prefill gemm pin_algo (DIAG): %lld x %lld: AlgoCheck REJECTED T=%lld "
-                                            "(status %d, ws %zu)", (long long) N, (long long) K, (long long) t,
-                                  (int) cs, (size_t) chk.workspaceSize);
-            }
-        }
-        if (bt != nullptr) cublasLtMatrixLayoutDestroy(bt);
-        if (ct != nullptr) cublasLtMatrixLayoutDestroy(ct);
-    }
+    if (!found && ok == false)
+        basalt::log::warn("basalt", "prefill gemm pin_algo (DIAG): %lld x %lld: neither a native nor a forced "
+                                    "split-K=1/NONE candidate among %d heuristics passed the width sweep "
+                                    "(ws<=%zu)", (long long) N, (long long) K, got, ws);
     p.ok = ok;
     if (!ok)
         basalt::log::warn("basalt", "prefill gemm: no one algorithm for a %lld x %lld product at every window width: "
