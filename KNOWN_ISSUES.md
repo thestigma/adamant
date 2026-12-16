@@ -18,7 +18,7 @@ the index is durable; full evidence stays in the linked run reports.
 | KI-5 | MEDIUM | **OPEN** (prior) | `--vision off` ≈ 2.3x text-decode penalty vs `--vision dynamic` (no vision work either way) | fix-verify session (12-15) |
 | KI-6 | LOW | **not-machinery** (12-16) | session `resume` "misquote" = stateless-protocol artifact: the arm sent `[turn2]` without history; one request WITH client history quotes turn-1 verbatim-correct | goal2 session (12-14) |
 | KI-7 | LOW | **OPEN** (ticketed) | QSA `idx_pooled_stride=1536` (l=3) — separate audit never a Goal-2 condition | round-7 |
-| KI-8 | MEDIUM | **OPEN** (fix finalized `b97813c3`, PR #1 Draft; push pending approval) | `--vision dynamic`/`cpu`/`<N>` lane dies permanently (`FileNotFoundError` on `%TEMP%\basalt-vision-<rand>\*`) after a Windows temp cleaner deletes the scratch dir mid-run | loop-port tree (12-15) |
+| KI-8 | MEDIUM | **OPEN** (fix finalized + **pushed 12-16**, PR #1 Draft) | `--vision dynamic`/`cpu`/`<N>` lane dies permanently (`FileNotFoundError` on `%TEMP%\basalt-vision-<rand>\*`) after a Windows temp cleaner deletes the scratch dir mid-run | loop-port tree (12-15) |
 
 **Fixed (tracked here for completeness):**
 - GDN one-launch `a.o`-null stale-q8_1 coherence — `de11ced7`, verified flag-free (12-15).
@@ -66,7 +66,7 @@ the index is durable; full evidence stays in the linked run reports.
 - **Symptom:** `--vision dynamic`/`cpu`/`<N>` serve dies **permanently** with `FileNotFoundError: …\Temp\basalt-vision-<rand>\*.img` after Storage Sense / Disk Cleanup removes the dir mid-run; every later image request fails for the process's life. 183 leaked empty `basalt-vision-*` dirs observed.
 - **Mechanism:** `self.dir` minted once (`_vision_dir`→`mkdtemp`, `serve/engine/vision.py:192`/`:668`); `pathlib.write_bytes` can't create a missing parent. The older tree's `_ensure_dir()` self-heal was dropped in the v0.7.1 refactor (0 hits for `_ensure_dir`/`is_dir()`/`.mkdir(`) → inherited from pristine `v0.7.1` (file byte-identical).
 - **Fix:** branch `fix/vision-temp-dir-recreate` (`thestigma/adamant` PR #1, Draft): `86a49480` re-adds `_ensure_dir()` (re-mints through `_vision_dir(self._dir_exe)` to preserve the Low-integrity label; clears `cache`/`cache_bytes`/`videos`) at the two image-encode sites; `b97813c3` (second-pair-of-eyes review found the misses) covers `_encode_video`'s `.vid` write and both `encode()`/`encode_media()` `req-*.sve` combine writes (now under `self.lock` + `_ensure_dir()`). All six `self.dir` write sites verified; residual is_dir→write TOCTOU accepted (non-sticky).
-- **Disposition:** local commits await push approval; finalize + merge once the rebase engine is stable (serve-layer only — no collision with sm_86 kernel work).
+- **Disposition:** pushed 12-16 (approval); finalize + merge once the rebase engine is stable (serve-layer only — no collision with sm_86 kernel work).
 
 ---
 *Registry maintained by: rebase sessions. Update the Status column on fix; move to the Fixed list with the commit id. GitHub Issues on `thestigma/adamant` can mirror these rows if/when issue-tracking is enabled on the fork — this file stays the source of truth (works offline, diffable, agent-readable).*
