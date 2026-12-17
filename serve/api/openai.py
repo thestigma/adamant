@@ -6,12 +6,22 @@ also gets `usage` on its finish chunk, which Basalt's monitor and page read, whe
 from __future__ import annotations
 
 import json
+import os
 import time
 import uuid
 
 from serve.api.logprobs import REQUEST_KEY as LOGPROBS_KEY, logprobs_part
 from serve.frontend import Event
 from serve.service import Service
+
+# RB2 tripwire wire gate (12-17, Option A): default OFF keeps the SSE/JSON payload
+# byte-identical to upstream -- the flight id rides only the five log-side
+# checkpoints (yield-done -> adapter-received -> collect-returned -> http-write
+# begin/end, via the rb2_meta side-channel). ADAMANT_RB2_FID=1 on the serve line
+# restores the on-wire stamping (final chunk + collected body) for client-visible
+# proof during an active RB2 investigation. Adamant-only: the tripwire commits are
+# excluded from the upstream PR set.
+RB2_ONWIRE = os.environ.get("ADAMANT_RB2_FID", "") == "1"
 
 
 def checked_return_progress(req: dict) -> bool:
@@ -56,7 +66,7 @@ def finish_reason(finish: str) -> str:
 
 
 def openai_chunks(svc: Service, req: dict, ids, thinking, tools, max_new, cancel, force=None, session=None, live=None,
-                  include_usage: bool = False, pin_session: bool = False):
+                  include_usage: bool = False, pin_session: bool = False, rb2_meta: dict | None = None):
     cid, created = live.id if live else "chatcmpl-" + uuid.uuid4().hex[:24], int(time.time())
     model = svc.model
 
@@ -157,10 +167,14 @@ def openai_chunks(svc: Service, req: dict, ids, thinking, tools, max_new, cancel
             if x.get("timings"):
                 last["timings"] = x["timings"]          # llama.cpp's field: the speed its clients show
             # RB2 armed checkpoint 2/3 (12-16): the adapter RECEIVED the service's terminal event
-            # (fid = the run's flight id from service.run's done dict); the id rides the final chunk so
-            # openai_collect can surface it for the handler's collect-return log (3/3).
+            # (fid = the run's flight id from service.run's done dict); the id rides the final chunk
+            # only with ADAMANT_RB2_FID=1 (Option A wire gate) -- the log-side line and the
+            # rb2_meta side-channel carry it on the default byte-identical path.
             fid = x.get("fid", "") if isinstance(x, dict) else ""
-            last["rb2_fid"] = fid
+            if RB2_ONWIRE:
+                last["rb2_fid"] = fid
+            if rb2_meta is not None:
+                rb2_meta["fid"] = fid
             print(f"[server] rb2: fid={fid} cid={cid} adapter-received-done "
                   f"finish={x['finish']} n={x['completion_tokens']}", flush=True)
             yield last
@@ -219,11 +233,11 @@ def openai_collect(chunks) -> dict:
                 "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}}
     usage = last["usage"] if "usage" in last else {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
     out = {"id": last["id"], "object": "chat.completion", "created": last["created"], "model": last["model"],
-           # RB2 armed instrumentation (12-16): the flight id the adapter rode on its final chunk (:161).
-           "rb2_fid": last.get("rb2_fid", ""),
            "choices": [{"index": 0, "message": msg, "finish_reason": finish or "stop",
                         **({"logprobs": logprobs_part(lps, lps_reasoning, lps_tools)} if lps is not None else {})}],
            "usage": usage}
+    if RB2_ONWIRE:   # RB2 armed instrumentation (12-16/Option A): the flight id the adapter rode on
+        out["rb2_fid"] = last.get("rb2_fid", "")   # its final chunk -- on-wire only with the flag on.
     if last.get("timings"):
         out["timings"] = last["timings"]
     return out

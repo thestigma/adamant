@@ -1035,17 +1035,20 @@ def make_handler(target: Service | Router):
                                                  image_access=self._image_access())
             _debug_req("openai", req, messages, tools, max_new, thinking, len(ids))
             cancel = self._client_cancel()
+            _rb2: dict = {}
             chunks = primed(self.svc.monitor.capture(
                 openai_chunks(self.svc, req, ids, thinking, tools, max_new, cancel, force=force,
                               session=self._session_id(req), live=self.live, include_usage=include_usage,
-                              pin_session=self._pin_session()), "openai"), ids)
+                              pin_session=self._pin_session(), rb2_meta=_rb2), "openai"), ids)
             if not req.get("stream"):
                 body = openai_collect(chunks)
                 # RB2 armed checkpoint 3/3 (12-16): the non-stream handler's collect RETURNED (the
                 # generator exhausted) -- if the adapter logged its receipt (2/3) but this line is
                 # absent, the hang is inside openai_collect's iterator exhaustion; if both fire but
                 # the client still hangs, the _json write logs below localize it to HTTP framing.
-                print(f"[server] rb2: fid={body.get('rb2_fid', '')} cid={body.get('id', '')} collect-returned",
+                # The fid comes from the rb2_meta side-channel (Option A): the body stays
+                # byte-identical to upstream unless ADAMANT_RB2_FID=1 puts it on the wire.
+                print(f"[server] rb2: fid={_rb2.get('fid', '')} cid={body.get('id', '')} collect-returned",
                       flush=True)
                 return self._json(200, body)
             self._sse()
