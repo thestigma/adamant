@@ -2,7 +2,9 @@
 # Known issues — Adamant rebase line
 
 > **Canonical registry:** `Research/Inference engines/Adamant/rebase-run/bug-index.md` (RB-series, rebase project).
-> This git-tracked file mirrors the same defects as **KI-1..8 = RB-1..8** so the code tree carries the index offline; keep both in sync on status changes (update `rebase-run/bug-index.md` first, mirror here).
+> **This file is a FROZEN snapshot (last sync 12-17 00:40, rows as of `b41d8367`)** — `bug-index.md` is the single
+> living registry; this mirror is regenerated ONCE at Step B from the registry for the PR branch. Do not
+> dual-write daily (drift demonstrated 12-16: parallel sessions re-editing both copies).
 > The **loop-port** project (loop-adapter feature on the old tree) keeps a SEPARATE registry at `loop-port-run/bug-index.md` (B-series) — do not mix. Related prior finding: loop-port **B6** (serve layer doesn't propagate request `seed`) is the same determinism family as KI-3/RB3 — cross-reference before root-causing.
 
 Living registry of OPEN and PARTIALLY-FIXED defects found while running the sm_86/sm_89 rebase.
