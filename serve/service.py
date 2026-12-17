@@ -8,6 +8,7 @@ import inspect
 import subprocess
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Iterator
 
@@ -1723,7 +1724,11 @@ class Service:
         path = getattr(self.request_ctx, "path", None)   # the API path serving this request
         # parallel requests keep their own status and rate window; otherwise self.status / self.rate
         par = bool(getattr(self.engine, "batch", 0))
-        st = {} if par else self.status
+        st: dict = {} if par else self.status
+        # RB2 armed instrumentation (12-16): a per-run flight id, echoed into the `done` event (:2570) so the
+        # service yield-log, the OpenAI adapter's receipt-log and the handler's collect/write-logs correlate
+        # the one non-stream response's completion handoff even when the chatcmpl id is minted per attempt.
+        st["fid"] = uuid.uuid4().hex[:8]
         rate = collections.deque(maxlen=RATE_SAMPLES) if par else self.rate
         wait_key = object()                             # this request's entry in self.waiting
         arrived = getattr(self.request_ctx, "arrived", None) or time.time()
@@ -2329,7 +2334,8 @@ class Service:
         or a list of ids.  The server's sampling defaults fill the fields the request leaves out, as on the chat path."""
         sampling = self.with_defaults(sampling)
         par = bool(getattr(self.engine, "batch", 0))
-        st = {} if par else self.status
+        st: dict = {} if par else self.status
+        st["fid"] = uuid.uuid4().hex[:8]                # RB2 armed instrumentation (12-16): see run()
         rate = collections.deque(maxlen=RATE_SAMPLES) if par else self.rate
         wait_key = object()
         ids = text
@@ -2571,6 +2577,11 @@ class Service:
                 "timings": timings, "prompt_tokens": len(ids)}
         if stops is not None and stops.hit is not None:
             done["stop_sequence"] = stops.hit
+        # RB2 armed checkpoint 1/3 (12-16, Sol-6.2 plan): the `done end=...` line earlier in run() proves
+        # the service REACHED its cleanup path -- NOT that the terminal event left. This yield is the
+        # departure point; the adapter's receipt (2/3) and the handler's collect/write (3/3) correlate by fid.
+        done["fid"] = st.get("fid", "")
+        print(f"[server] rb2: fid={done['fid']} yield-done finish={finish} n={n}", flush=True)
         yield "done", done
 
     def _note_text(self, n, piece, st, rate, par) -> None:
